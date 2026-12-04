@@ -107,6 +107,22 @@ SSH_HOST=host.docker.internal
 #   Default: 22
 SSH_PORT=22
 
+# SSH_HOST_KEY_FINGERPRINTS
+#   Comma-separated SHA256 fingerprints of the SSH host's keys, as printed by
+#   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (e.g. SHA256:AbC...).
+#   The backend refuses to connect if the host presents any other key.
+#   Leave blank: when SSH_HOST is host.docker.internal (or localhost),
+#   setup.sh reads this host's own keys. For any other host, the first key
+#   seen is remembered and later changes are refused (trust on first use).
+SSH_HOST_KEY_FINGERPRINTS=
+
+# ALLOWED_ORIGINS
+#   Extra browser origins allowed to open WebSocket connections, as full
+#   origins separated by commas (e.g. https://portal.example.com).
+#   Leave blank: connections from this server's own hostname are always
+#   allowed, which is all a normal install needs.
+ALLOWED_ORIGINS=
+
 # ── Admin account ─────────────────────────────────────────────────────────────
 
 # ADMIN_USERNAME

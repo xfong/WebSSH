@@ -1,11 +1,12 @@
 import { Express, Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
+import { Server as SocketIOServer } from 'socket.io';
 import { authenticateViaPam } from './pam';
 import { authenticateUser as authenticateViaLdap } from './ldap';
 import { authenticateAdmin } from './admin';
-import { JWT_SECRET } from '../utils/secrets';
+import { signLoginToken, verifyLoginToken, revokeToken } from '../utils/tokens';
 
-const JWT_EXPIRES_IN = '12h';
+/** Socket.IO namespaces whose sockets are closed when their token is revoked. */
+const AUTHENTICATED_NAMESPACES = ['/ws/control', '/ws/terminal', '/ws/xpra'];
 
 /**
  * Returns true if at least one LDAP server is configured.
@@ -21,7 +22,7 @@ function ldapConfigured(): boolean {
     .length > 0;
 }
 
-export function registerAuthRoutes(app: Express): void {
+export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
   /**
    * POST /api/v1/auth/login
    * Body: { username: string, password: string }
@@ -47,7 +48,7 @@ export function registerAuthRoutes(app: Express): void {
     if (username === ADMIN_USERNAME) {
       const isAdmin = await authenticateAdmin(username, password);
       if (isAdmin) {
-        const token = jwt.sign({ username, role: 'admin' }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+        const token = signLoginToken(username, 'admin');
         return res.json({ token, role: 'admin', username });
       }
       // Username is the admin account but password is wrong — reject immediately.
@@ -59,7 +60,7 @@ export function registerAuthRoutes(app: Express): void {
 
     if (pamResult.ok) {
       // PAM authenticated the user successfully.
-      const token = jwt.sign({ username, role: 'user' }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+      const token = signLoginToken(username, 'user');
       return res.json({ token, role: 'user', username });
     }
 
@@ -94,7 +95,7 @@ export function registerAuthRoutes(app: Express): void {
     );
     const ldapOk = await authenticateViaLdap(username, password);
     if (ldapOk) {
-      const token = jwt.sign({ username, role: 'user' }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+      const token = signLoginToken(username, 'user');
       return res.json({ token, role: 'user', username });
     }
 
@@ -103,11 +104,28 @@ export function registerAuthRoutes(app: Express): void {
 
   /**
    * POST /api/v1/auth/logout
-   * Invalidates the session token (client-side; server-side blacklist via Redis optional).
+   * Header: Authorization: Bearer <token>
+   * Revokes the token server-side (its jti is stored in Redis until the
+   * token's expiry) and disconnects every socket that authenticated with it.
+   * SSH sessions are not terminated — they keep running as before.
+   * Always returns 200 so the client can finish its local logout.
    */
-  app.post('/api/v1/auth/logout', (_req: Request, res: Response) => {
-    // Token invalidation is handled client-side by discarding the JWT.
-    // For stricter invalidation, add the JTI to a Redis blacklist here.
+  app.post('/api/v1/auth/logout', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      try {
+        const payload = await verifyLoginToken(authHeader.slice(7));
+        await revokeToken(payload);
+        for (const name of AUTHENTICATED_NAMESPACES) {
+          const sockets = await io.of(name).fetchSockets();
+          for (const s of sockets) {
+            if (s.data.auth?.jti === payload.jti) s.disconnect(true);
+          }
+        }
+      } catch {
+        // Invalid, expired or already revoked: nothing to revoke.
+      }
+    }
     res.status(200).json({ message: 'Logged out' });
   });
 }

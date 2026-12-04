@@ -1,7 +1,7 @@
 import { Express, Request, Response } from 'express';
 import os from 'os';
 import jwt from 'jsonwebtoken';
-import { verifyToken } from '../middleware/auth';
+import { verifyLoginToken, isRevoked } from './tokens';
 import { getNode } from '../session/store';
 import { getXpraPortForUser, isXpraPort } from '../xpra/manager';
 import { JWT_SECRET } from './secrets';
@@ -15,6 +15,7 @@ interface XpraProxyClaims {
   viewer: string;   // who is viewing (owner or admin)
   owner: string;    // whose Xpra session this is
   port: number;
+  loginJti: string; // login token it was issued for; revoked on logout
 }
 
 /** Reads one cookie value from a raw Cookie header. */
@@ -57,9 +58,9 @@ export function registerConfigRoutes(app: Express): void {
       return res.status(401).json({ error: 'Unauthorized' });
     }
     const token = authHeader.slice(7);
-    let auth: { username: string; role: string };
+    let auth: { username: string; role: string; jti: string; exp: number };
     try {
-      auth = verifyToken(token) as { username: string; role: string };
+      auth = await verifyLoginToken(token);
     } catch {
       return res.status(401).json({ error: 'Invalid token' });
     }
@@ -85,13 +86,14 @@ export function registerConfigRoutes(app: Express): void {
     // The cookie expires together with the user's login token.
     const proxyPath = `/xpra-proxy/${node.xpraPort}/`;
     const nowSec = Math.floor(Date.now() / 1000);
-    const loginExp = (auth as { exp?: number }).exp ?? nowSec + 12 * 3600;
+    const loginExp = auth.exp ?? nowSec + 12 * 3600;
     const ttlSec = Math.max(loginExp - nowSec, 1);
     const claims: XpraProxyClaims = {
       purpose: 'xpra-proxy',
       viewer: auth.username,
       owner: node.username,
       port: node.xpraPort,
+      loginJti: auth.jti,
     };
     const cookieToken = jwt.sign(claims, JWT_SECRET, { expiresIn: ttlSec });
     res.cookie(XPRA_COOKIE, cookieToken, {
@@ -131,6 +133,10 @@ export function registerConfigRoutes(app: Express): void {
     }
     if (claims.purpose !== 'xpra-proxy' || claims.port !== port) {
       return res.sendStatus(403);
+    }
+    // Logging out revokes the login token, and with it this cookie.
+    if (!claims.loginJti || await isRevoked(claims.loginJti)) {
+      return res.sendStatus(401);
     }
 
     // The port must still belong to the owner's Xpra session. Ports are

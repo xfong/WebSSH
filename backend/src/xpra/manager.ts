@@ -22,6 +22,7 @@
 
 import { Client as SSHClient } from 'ssh2';
 import { redis } from '../session/store';
+import { makeHostVerifier } from '../ssh/hostKey';
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -399,6 +400,7 @@ function _sshExecWithPassword(username: string, password: string, command: strin
       username,
       password,
       readyTimeout: 10000,
+      hostVerifier: makeHostVerifier(SSH_HOST, SSH_PORT),
     });
   });
 }

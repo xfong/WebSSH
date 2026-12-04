@@ -9,6 +9,7 @@ import { registerXpraNamespace } from './ws/xpra';
 import { authMiddleware } from './middleware/auth';
 import { JWT_SECRET, getAdminHash } from './utils/secrets';
 import { restoreXpraSessions } from './xpra/manager';
+import { isAllowedOrigin } from './utils/origin';
 
 // ── Startup validation ────────────────────────────────────────────────────────
 // Fail fast with a clear error if required secrets are missing.
@@ -37,14 +38,17 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const app = express();
 app.use(express.json());
 
-// ── REST routes ───────────────────────────────────────────────────────────────
-registerAuthRoutes(app);
-registerConfigRoutes(app);
-
 // ── HTTP server + Socket.IO ───────────────────────────────────────────────────
 const httpServer = http.createServer(app);
 const io = new SocketIOServer(httpServer, {
-  cors: { origin: '*' },
+  // No CORS: the frontend is served from the same origin. allowRequest also
+  // covers WebSocket upgrades, which CORS does not, so another web site
+  // cannot open sockets to this server from a visitor's browser.
+  allowRequest: (req, callback) => {
+    const ok = isAllowedOrigin(req);
+    if (!ok) console.warn(`[Socket.IO] Rejected handshake from origin ${req.headers.origin}`);
+    callback(null, ok);
+  },
   // Allow both websocket and polling transports.
   // Socket.IO always starts with a polling handshake to exchange the session ID
   // before upgrading to WebSocket, even when the client requests websocket-only.
@@ -53,6 +57,11 @@ const io = new SocketIOServer(httpServer, {
   // and prevents socket.data from being populated before namespace handlers fire.
   transports: ['websocket', 'polling'],
 });
+
+// ── REST routes ───────────────────────────────────────────────────────────────
+// Registered after Socket.IO exists so logout can disconnect revoked sockets.
+registerAuthRoutes(app, io);
+registerConfigRoutes(app);
 
 // ── WebSocket namespaces ──────────────────────────────────────────────────────
 // Register authMiddleware on each namespace individually.

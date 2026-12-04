@@ -56,9 +56,11 @@ export default function XpraPage() {
       });
 
     // ── Control socket: admin_notification and force_close_tabs ──────────────
+    // nodeId lets the server put this socket in the node's room, so the tab
+    // closes when this GUI window is closed from the tree or by an admin.
     const ctrl = io('/ws/control', {
       transports: ['websocket', 'polling'],
-      auth: { token, deviceId },
+      auth: { token, deviceId, nodeId },
     });
     controlSocketRef.current = ctrl;
 

@@ -338,6 +338,30 @@ echo "  Secrets written to docker/secrets/ (admin_hash, jwt_secret)."
 export SERVER_HOSTNAME ADMIN_USERNAME
 export LDAP_HOST LDAP_BASE_DN LDAP_USER_DN_TEMPLATE SSH_HOST SSH_PORT ENV_FILE
 export LDAP_ALLOW_PLAINTEXT="${LDAP_ALLOW_PLAINTEXT:-}"
+
+# Pin the SSH host key. If not configured and SSH_HOST is this machine, read
+# the fingerprints of this host's own keys. Otherwise leave it empty and the
+# backend trusts the first key it sees (see backend/src/ssh/hostKey.ts).
+if [ -z "${SSH_HOST_KEY_FINGERPRINTS:-}" ]; then
+  case "$SSH_HOST" in
+    host.docker.internal|localhost|127.0.0.1)
+      fps=""
+      for pub in /etc/ssh/ssh_host_*_key.pub; do
+        [ -f "$pub" ] || continue
+        fp=$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}')
+        [ -n "$fp" ] && fps="${fps:+$fps,}$fp"
+      done
+      SSH_HOST_KEY_FINGERPRINTS="$fps"
+      if [ -n "$fps" ]; then
+        echo "  Pinned SSH host key fingerprints from /etc/ssh: $fps"
+      else
+        echo "  WARNING: no SSH host keys found in /etc/ssh; backend will trust the first key it sees."
+      fi
+      ;;
+  esac
+fi
+export SSH_HOST_KEY_FINGERPRINTS="${SSH_HOST_KEY_FINGERPRINTS:-}"
+export ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}"
 export HTTPS_PORT HTTP_PORT XPRA_PORT_START XPRA_PORT_END
 # WEBSSH_GID is written to .env so docker-compose.yml can use it in group_add
 # to grant the app container access to the PAM helper Unix socket.
@@ -362,6 +386,8 @@ lines = [
     "LDAP_USER_DN_TEMPLATE=" + os.environ["LDAP_USER_DN_TEMPLATE"],
     "LDAP_CA_CERT_PATH=/app/certs/ldap-ca.crt",
     "LDAP_ALLOW_PLAINTEXT=" + os.environ.get("LDAP_ALLOW_PLAINTEXT", ""),
+    "SSH_HOST_KEY_FINGERPRINTS=" + os.environ.get("SSH_HOST_KEY_FINGERPRINTS", ""),
+    "ALLOWED_ORIGINS=" + os.environ.get("ALLOWED_ORIGINS", ""),
     "SSH_HOST=" + os.environ["SSH_HOST"],
     "SSH_PORT=" + os.environ["SSH_PORT"],
     "REDIS_HOST=redis",

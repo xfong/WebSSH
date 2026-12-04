@@ -1,4 +1,5 @@
 import { Client as SSHClient, ClientChannel } from 'ssh2';
+import { makeHostVerifier } from './hostKey';
 
 const SSH_HOST = process.env.SSH_HOST || 'host.docker.internal';
 const SSH_PORT = parseInt(process.env.SSH_PORT || '22', 10);
@@ -15,6 +16,9 @@ export interface SSHSession {
  *
  * @param env  Optional environment variables to set in the remote shell
  *             (e.g. { DISPLAY: ':10' } for X11 forwarding via Xpra).
+ *
+ * The host key is checked against SSH_HOST_KEY_FINGERPRINTS (or trusted on
+ * first use); see ssh/hostKey.ts.
  *
  * NOTE: For production hardening, consider SSH key-based auth or an SSH agent.
  */
@@ -51,6 +55,7 @@ export function openSSHSession(
       port: SSH_PORT,
       username,
       password,
+      hostVerifier: makeHostVerifier(SSH_HOST, SSH_PORT),
     });
   });
 }

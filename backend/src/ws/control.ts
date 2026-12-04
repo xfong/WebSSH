@@ -49,6 +49,9 @@ import { AuthPayload } from '../middleware/auth';
 // Maps username → xpraWindow nodeId (keyed by wid)
 const _xpraWindowNodes = new Map<string, Map<number, string>>(); // username → (wid → nodeId)
 
+/** Set by registerControlNamespace; used by the window poller. */
+let _forceCloseNodes: (nodeIds: string[]) => void = () => {};
+
 // ── Tree broadcast helpers ────────────────────────────────────────────────────
 
 async function broadcastTree(ns: Namespace, username: string): Promise<void> {
@@ -112,6 +115,7 @@ async function _pollXpraWindows(
       const nodeId = widMap.get(win.wid);
       if (nodeId) {
         await deleteNode(nodeId);
+        _forceCloseNodes([nodeId]);
         widMap.delete(win.wid);
         console.log(`[Xpra] Window closed for ${username}: wid ${win.wid} → node ${nodeId}`);
         changed = true;
@@ -169,6 +173,19 @@ export function registerControlNamespace(
   const xpraNs: Namespace = io.of('/ws/xpra');
   ns.use(middleware);
 
+  /**
+   * Tells every tab showing one of these nodes to close: terminal tabs (on
+   * /ws/terminal) and GUI window tabs (on /ws/control, see watchNodeId).
+   */
+  const forceCloseNodes = (nodeIds: string[]): void => {
+    for (const nodeId of nodeIds) {
+      const payload = { nodeId };
+      ns.to(`node:${nodeId}`).emit('force_close_tabs', payload);
+      terminalNs.to(`node:${nodeId}`).emit('force_close_tabs', payload);
+    }
+  };
+  _forceCloseNodes = forceCloseNodes;
+
   ns.on('connection', async (socket: Socket) => {
     const auth = socket.data.auth as AuthPayload;
 
@@ -185,6 +202,16 @@ export function registerControlNamespace(
     const deviceId = socket.handshake.auth?.deviceId as string | undefined;
     if (deviceId) {
       socket.join(`device:${deviceId}`);
+    }
+
+    // A page showing a single node (the GUI window tab) passes its nodeId so
+    // it receives force_close_tabs when that node is closed elsewhere.
+    const watchNodeId = socket.handshake.auth?.nodeId as string | undefined;
+    if (watchNodeId) {
+      const watched = await getNode(watchNodeId);
+      if (watched && (auth.role === 'admin' || watched.username === auth.username)) {
+        socket.join(`node:${watchNodeId}`);
+      }
     }
 
     // ── request_tree ────────────────────────────────────────────────────────
@@ -262,11 +289,12 @@ export function registerControlNamespace(
       // user's live SSH connection.
       await _beforeTerminalCloses(ns, node);
 
+      const closed = await _collectSubtree(data.nodeId);
       await _terminateNodeAndChildren(data.nodeId);
       await deleteNode(data.nodeId);
 
       await broadcastTree(ns, node.username);
-      ns.to(`node:${data.nodeId}`).emit('force_close_tabs', { nodeId: data.nodeId });
+      forceCloseNodes(closed);
     });
 
     // ── admin_terminate ─────────────────────────────────────────────────────
@@ -284,10 +312,11 @@ export function registerControlNamespace(
         if (!node) return;
 
         await _beforeTerminalCloses(ns, node);
+        const closed = await _collectSubtree(data.nodeId);
         await _terminateNodeAndChildren(data.nodeId, data.force);
         await deleteNode(data.nodeId);
         await broadcastTree(ns, targetUsername);
-        ns.to(`node:${data.nodeId}`).emit('force_close_tabs', { nodeId: data.nodeId });
+        forceCloseNodes(closed);
       } else {
         // Terminate ALL sessions for the user. Stop Xpra first, while the
         // user's SSH connections are still open to run `xpra stop`.
@@ -298,7 +327,7 @@ export function registerControlNamespace(
         await terminateAllUserSessions(targetUsername, data.force);
         const nodes = await getUserNodes(targetUsername);
         for (const n of nodes) {
-          ns.to(`node:${n.nodeId}`).emit('force_close_tabs', { nodeId: n.nodeId });
+          forceCloseNodes([n.nodeId]);
           await deleteNode(n.nodeId);
         }
         await broadcastFullAdminTree(ns);
@@ -364,6 +393,16 @@ async function _beforeTerminalCloses(ns: Namespace, node: SessionNode): Promise<
     _startPolling(ns, username, heir);
     console.log(`[Xpra] Moved GUI windows for ${username} from ${node.nodeId} to ${heir}`);
   }
+}
+
+// ── Helper: a node's ID plus all descendant IDs ───────────────────────────────
+
+async function _collectSubtree(nodeId: string): Promise<string[]> {
+  const ids = [nodeId];
+  for (const child of await getChildNodes(nodeId)) {
+    ids.push(...(await _collectSubtree(child.nodeId)));
+  }
+  return ids;
 }
 
 // ── Helper: recursively terminate SSH sessions for a node and its children ───
