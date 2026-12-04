@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
 import { io, Socket } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
 import VirtualKeyboard from '../components/keyboard/VirtualKeyboard';

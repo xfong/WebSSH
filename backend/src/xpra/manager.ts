@@ -245,14 +245,6 @@ export async function getXpraPortForUser(username: string): Promise<number | nul
   }
 }
 
-/**
- * Returns the WebSocket URL for the Xpra HTML5 server for a given port.
- * The backend proxies this to the browser via nginx.
- */
-export function getXpraWsUrl(port: number): string {
-  return `ws://${SSH_HOST}:${port}`;
-}
-
 // ── Window detection ──────────────────────────────────────────────────────────
 
 export interface XpraWindow {

@@ -392,7 +392,6 @@ lines = [
     "SSH_PORT=" + os.environ["SSH_PORT"],
     "REDIS_HOST=redis",
     "REDIS_PORT=6379",
-    "XPRA_HOST=xpra",
     "XPRA_PORT_START=" + os.environ["XPRA_PORT_START"],
     "XPRA_PORT_END=" + os.environ["XPRA_PORT_END"],
     "TLS_CERT_FILE=server.crt",

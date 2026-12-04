@@ -5,7 +5,6 @@ import { registerAuthRoutes } from './auth/routes';
 import { registerConfigRoutes } from './utils/configRoutes';
 import { registerControlNamespace } from './ws/control';
 import { registerTerminalNamespace } from './ws/terminal';
-import { registerXpraNamespace } from './ws/xpra';
 import { authMiddleware } from './middleware/auth';
 import { JWT_SECRET, getAdminHash } from './utils/secrets';
 import { restoreXpraSessions } from './xpra/manager';
@@ -71,7 +70,6 @@ registerConfigRoutes(app);
 // force_close_tabs across all namespaces when the tree window closes.
 registerControlNamespace(io, authMiddleware);
 registerTerminalNamespace(io, authMiddleware);
-registerXpraNamespace(io, authMiddleware);
 
 // Restore Xpra session state from Redis before accepting connections, so a
 // new terminal reuses a user's surviving Xpra display instead of allocating

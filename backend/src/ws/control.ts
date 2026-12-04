@@ -94,7 +94,7 @@ async function _pollXpraWindows(
 
     // Create nodes for newly appeared windows
     for (const win of added) {
-      const name = _uniqueWindowName(username, win.title);
+      const name = await _uniqueWindowName(username, win.title);
       // Attach under the session's current parent terminal (it can change
       // when that terminal closes; see _beforeTerminalCloses).
       const node = await createNode(
@@ -131,13 +131,19 @@ async function _pollXpraWindows(
   }
 }
 
-/** Generates a unique display name for an Xpra window, appending (N) if needed. */
-function _uniqueWindowName(username: string, title: string): string {
-  const widMap = _xpraWindowNodes.get(username);
-  if (!widMap) return title;
-  // Count existing windows with the same base title
-  const count = [...widMap.values()].length; // approximate — good enough for naming
-  return count === 0 ? title : `${title} (${count + 1})`;
+/**
+ * Generates a display name for a new Xpra window: the title itself if no
+ * other window of the user uses it, otherwise "title (N)" with the lowest
+ * N >= 2 not already taken. Only windows with the same title are counted.
+ */
+async function _uniqueWindowName(username: string, title: string): Promise<string> {
+  const taken = new Set(
+    (await getUserNodes(username)).filter((n) => n.type === 'xpra').map((n) => n.name),
+  );
+  if (!taken.has(title)) return title;
+  let n = 2;
+  while (taken.has(`${title} (${n})`)) n++;
+  return `${title} (${n})`;
 }
 
 // ── Per-user Xpra poll intervals ──────────────────────────────────────────────
@@ -170,7 +176,6 @@ export function registerControlNamespace(
 ): void {
   const ns: Namespace = io.of('/ws/control');
   const terminalNs: Namespace = io.of('/ws/terminal');
-  const xpraNs: Namespace = io.of('/ws/xpra');
   ns.use(middleware);
 
   /**
@@ -347,7 +352,6 @@ export function registerControlNamespace(
       const payload = { deviceId };
       ns.to(`device:${deviceId}`).emit('force_close_tabs', payload);
       terminalNs.to(`device:${deviceId}`).emit('force_close_tabs', payload);
-      xpraNs.to(`device:${deviceId}`).emit('force_close_tabs', payload);
       // SSH sessions remain alive — they are NOT terminated on tree close
     });
   });

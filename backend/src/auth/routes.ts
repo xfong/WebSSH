@@ -6,7 +6,7 @@ import { authenticateAdmin } from './admin';
 import { signLoginToken, verifyLoginToken, revokeToken } from '../utils/tokens';
 
 /** Socket.IO namespaces whose sockets are closed when their token is revoked. */
-const AUTHENTICATED_NAMESPACES = ['/ws/control', '/ws/terminal', '/ws/xpra'];
+const AUTHENTICATED_NAMESPACES = ['/ws/control', '/ws/terminal'];
 
 /**
  * Returns true if at least one LDAP server is configured.

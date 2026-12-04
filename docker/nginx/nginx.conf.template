@@ -130,16 +130,6 @@ http {
             proxy_set_header   Host $host;
             proxy_read_timeout 86400s;
         }
-
-        # ── WebSocket: Xpra GUI streaming (Socket.IO proxy — for admin observe) ──
-        location /ws/xpra/ {
-            proxy_pass         http://app_backend;
-            proxy_http_version 1.1;
-            proxy_set_header   Upgrade $http_upgrade;
-            proxy_set_header   Connection "upgrade";
-            proxy_set_header   Host $host;
-            proxy_read_timeout 86400s;
-        }
     }
 
     # ── Redirect HTTP → HTTPS ─────────────────────────────────────────────────
