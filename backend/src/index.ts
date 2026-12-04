@@ -8,6 +8,7 @@ import { registerTerminalNamespace } from './ws/terminal';
 import { registerXpraNamespace } from './ws/xpra';
 import { authMiddleware } from './middleware/auth';
 import { JWT_SECRET, getAdminHash } from './utils/secrets';
+import { restoreXpraSessions } from './xpra/manager';
 
 // ── Startup validation ────────────────────────────────────────────────────────
 // Fail fast with a clear error if required secrets are missing.
@@ -63,6 +64,13 @@ registerControlNamespace(io, authMiddleware);
 registerTerminalNamespace(io, authMiddleware);
 registerXpraNamespace(io, authMiddleware);
 
-httpServer.listen(PORT, () => {
-  console.log(`WebSSH backend listening on port ${PORT}`);
-});
+// Restore Xpra session state from Redis before accepting connections, so a
+// new terminal reuses a user's surviving Xpra display instead of allocating
+// another port. A Redis failure here is logged but does not stop startup.
+restoreXpraSessions()
+  .catch((err) => console.error(`[Xpra] Failed to restore sessions: ${(err as Error).message}`))
+  .finally(() => {
+    httpServer.listen(PORT, () => {
+      console.log(`WebSSH backend listening on port ${PORT}`);
+    });
+  });

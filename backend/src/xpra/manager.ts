@@ -59,6 +59,12 @@ export interface XpraSession {
 /** In-memory map: username → XpraSession */
 const sessions = new Map<string, XpraSession>();
 
+/**
+ * Usernames whose session was loaded from Redis at startup and has not yet
+ * been confirmed to still be running on the SSH host.
+ */
+const unverified = new Set<string>();
+
 // ── Port allocation ───────────────────────────────────────────────────────────
 
 export async function allocateXpraPort(): Promise<number> {
@@ -90,15 +96,85 @@ export async function startXpraSession(
   password: string,
   terminalNodeId: string,
 ): Promise<XpraSession> {
-  if (sessions.has(username)) {
-    return sessions.get(username)!;
+  const existing = sessions.get(username);
+
+  if (existing && !unverified.has(username)) {
+    // Live session started by this backend process: share it.
+    return existing;
+  }
+
+  if (existing) {
+    // Session restored from Redis after a backend restart. The daemon may or
+    // may not still be running (e.g. the host rebooted). Check, and relaunch
+    // on the same display/port if it is gone.
+    const alive = (await _sshExecWithPassword(
+      username, password,
+      `xpra info :${existing.display} >/dev/null 2>&1 && echo alive || echo dead`,
+    ).catch(() => '')).trim() === 'alive';
+
+    if (!alive) {
+      await _launchXpra(username, password, existing.display, existing.port);
+    }
+    unverified.delete(username);
+
+    // The terminal it was attached to died with the old backend process.
+    // Attach to the new terminal and forget the old window list so the poller
+    // re-adds every current window under the new terminal.
+    existing.nodeId = terminalNodeId;
+    await redis.set(sessionKey(username), JSON.stringify(existing));
+    await redis.del(windowsKey(username));
+    console.log(
+      `[Xpra] ${alive ? 'Reattached to' : 'Relaunched'} restored session for ${username}: ` +
+      `display :${existing.display}, port ${existing.port}`,
+    );
+    return existing;
   }
 
   const port = await allocateXpraPort();
   const display = port - XPRA_PORT_START + 10; // :10, :11, ...
 
-  // Start Xpra on the SSH host as the user. This is the only call that needs
-  // the password: the user's SSH shell does not exist yet at this point.
+  try {
+    await _launchXpra(username, password, display, port);
+  } catch (err) {
+    // Do not leak the port if Xpra failed to start.
+    await releaseXpraPort(port);
+    throw err;
+  }
+
+  const session: XpraSession = { username, display, port, nodeId: terminalNodeId };
+  sessions.set(username, session);
+
+  // Persist to Redis so the port survives backend restarts
+  await redis.set(sessionKey(username), JSON.stringify(session));
+
+  console.log(`[Xpra] Started session for ${username}: display :${display}, port ${port}`);
+  return session;
+}
+
+/**
+ * Re-attaches a user's Xpra session to another terminal node, e.g. when the
+ * terminal it hung under is closed while the user has other terminals.
+ * Clears the known window list so the poller re-adds every current window
+ * under the new terminal.
+ */
+export async function reassignXpraParent(username: string, terminalNodeId: string): Promise<void> {
+  const session = sessions.get(username);
+  if (!session) return;
+  session.nodeId = terminalNodeId;
+  await redis.set(sessionKey(username), JSON.stringify(session));
+  await redis.del(windowsKey(username));
+}
+
+/**
+ * Starts an Xpra daemon on the SSH host as the user. Uses the password:
+ * this runs before the user's SSH shell exists.
+ */
+async function _launchXpra(
+  username: string,
+  password: string,
+  display: number,
+  port: number,
+): Promise<void> {
   await _sshExecWithPassword(username, password, [
     'xpra', 'start', `:${display}`,
     `--bind-tcp=${XPRA_BIND_IP}:${port}`,
@@ -113,15 +189,6 @@ export async function startXpraSession(
     '--speaker=off',
     '--microphone=off',
   ].join(' '));
-
-  const session: XpraSession = { username, display, port, nodeId: terminalNodeId };
-  sessions.set(username, session);
-
-  // Persist to Redis so the port survives backend restarts
-  await redis.set(sessionKey(username), JSON.stringify(session));
-
-  console.log(`[Xpra] Started session for ${username}: display :${display}, port ${port}`);
-  return session;
 }
 
 /**
@@ -148,6 +215,7 @@ export async function stopXpraSession(username: string, client?: SSHClient): Pro
   }
 
   sessions.delete(username);
+  unverified.delete(username);
   await redis.del(sessionKey(username));
   await redis.del(windowsKey(username));
   await releaseXpraPort(session.port);
@@ -248,10 +316,16 @@ export async function diffXpraWindows(
 // ── Restore sessions on restart ───────────────────────────────────────────────
 
 /**
- * Restores in-memory session state from Redis after a backend restart.
- * Called once at startup from index.ts.
+ * Restores in-memory session state from Redis after a backend restart, and
+ * reconciles the port pool. Called once at startup from index.ts.
+ *
+ * Restored sessions are marked unverified: the next new_terminal for that
+ * user checks whether the daemon is still running and relaunches it on the
+ * same display/port if not. Ports in the pool that no session owns (leaked
+ * by crashes or older versions) are released.
  */
 export async function restoreXpraSessions(): Promise<void> {
+  const ownedPorts = new Set<number>();
   const keys = await redis.keys('xpra:session:*');
   for (const key of keys) {
     const raw = await redis.get(key);
@@ -259,10 +333,21 @@ export async function restoreXpraSessions(): Promise<void> {
     try {
       const session = JSON.parse(raw) as XpraSession;
       sessions.set(session.username, session);
+      unverified.add(session.username);
+      ownedPorts.add(session.port);
+      // Make sure the port is marked in use even if the pool lost it.
+      await redis.sadd(PORT_POOL_KEY, session.port);
       console.log(`[Xpra] Restored session for ${session.username} (port ${session.port})`);
     } catch {
       await redis.del(key);
     }
+  }
+
+  const pooled = await redis.smembers(PORT_POOL_KEY);
+  const stale = pooled.filter((p) => !ownedPorts.has(parseInt(p, 10)));
+  if (stale.length > 0) {
+    await redis.srem(PORT_POOL_KEY, ...stale);
+    console.log(`[Xpra] Released ${stale.length} unowned port(s): ${stale.join(', ')}`);
   }
 }
 

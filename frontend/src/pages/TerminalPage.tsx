@@ -66,7 +66,9 @@ export default function TerminalPage() {
       socket.disconnect();
       term.dispose();
     };
-  }, [token, nodeId, logout, navigate]);
+    // Only reconnect when the token or node changes. Other values (theme,
+    // logout, navigate) are not used inside this effect.
+  }, [token, nodeId]);
 
   function sendToTerminal(data: string) {
     socketRef.current?.emit('terminal_input', data);

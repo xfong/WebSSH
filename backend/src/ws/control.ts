@@ -26,6 +26,7 @@ import {
   getUserNodes,
   getNode,
   getChildNodes,
+  SessionNode,
 } from '../session/store';
 import {
   startSession,
@@ -39,6 +40,7 @@ import {
   stopXpraSession,
   getXpraSession,
   diffXpraWindows,
+  reassignXpraParent,
   XpraWindow,
 } from '../xpra/manager';
 import { AuthPayload } from '../middleware/auth';
@@ -90,8 +92,10 @@ async function _pollXpraWindows(
     // Create nodes for newly appeared windows
     for (const win of added) {
       const name = _uniqueWindowName(username, win.title);
+      // Attach under the session's current parent terminal (it can change
+      // when that terminal closes; see _beforeTerminalCloses).
       const node = await createNode(
-        username, 'xpra', terminalNodeId, name, xpraSession.port,
+        username, 'xpra', xpraSession.nodeId || terminalNodeId, name, xpraSession.port,
       );
       if (!_xpraWindowNodes.has(username)) {
         _xpraWindowNodes.set(username, new Map());
@@ -254,14 +258,9 @@ export function registerControlNamespace(
       if (!node) return;
       if (auth.role !== 'admin' && node.username !== auth.username) return;
 
-      // If this is a terminal node, stop Xpra and polling. This must happen
-      // BEFORE the SSH session is terminated: `xpra stop` runs over the
+      // Must run BEFORE the SSH session is terminated: `xpra stop` uses the
       // user's live SSH connection.
-      if (node.type === 'terminal' && node.parentId === null) {
-        _stopPolling(node.username);
-        await stopXpraSession(node.username, getUserSSHClient(node.username)).catch(() => {});
-        _xpraWindowNodes.delete(node.username);
-      }
+      await _beforeTerminalCloses(ns, node);
 
       await _terminateNodeAndChildren(data.nodeId);
       await deleteNode(data.nodeId);
@@ -284,6 +283,7 @@ export function registerControlNamespace(
         const node = await getNode(data.nodeId);
         if (!node) return;
 
+        await _beforeTerminalCloses(ns, node);
         await _terminateNodeAndChildren(data.nodeId, data.force);
         await deleteNode(data.nodeId);
         await broadcastTree(ns, targetUsername);
@@ -322,6 +322,48 @@ export function registerControlNamespace(
       // SSH sessions remain alive — they are NOT terminated on tree close
     });
   });
+}
+
+// ── Helper: shared-Xpra bookkeeping when a terminal closes ──────────────────
+
+/**
+ * Called before a node is closed. If it is a top-level terminal:
+ *   - and it is the user's last terminal with a live SSH session, stop the
+ *     user's Xpra server and window polling;
+ *   - otherwise keep Xpra running, and if GUI windows were attached under
+ *     this terminal, move them to one of the remaining terminals.
+ * Non-terminal nodes are ignored.
+ */
+async function _beforeTerminalCloses(ns: Namespace, node: SessionNode): Promise<void> {
+  if (node.type !== 'terminal' || node.parentId !== null) return;
+  const username = node.username;
+
+  const others = (await getUserNodes(username)).filter(
+    (n) =>
+      n.type === 'terminal' &&
+      n.parentId === null &&
+      n.nodeId !== node.nodeId &&
+      hasSession(n.nodeId),
+  );
+
+  if (others.length === 0) {
+    _stopPolling(username);
+    await stopXpraSession(username, getUserSSHClient(username)).catch(() => {});
+    _xpraWindowNodes.delete(username);
+    return;
+  }
+
+  const xpra = getXpraSession(username);
+  if (xpra && xpra.nodeId === node.nodeId) {
+    const heir = others[0].nodeId;
+    _stopPolling(username);
+    // The window nodes under the closing terminal are deleted with it; the
+    // poller re-adds the still-open windows under the new parent.
+    _xpraWindowNodes.delete(username);
+    await reassignXpraParent(username, heir);
+    _startPolling(ns, username, heir);
+    console.log(`[Xpra] Moved GUI windows for ${username} from ${node.nodeId} to ${heir}`);
+  }
 }
 
 // ── Helper: recursively terminate SSH sessions for a node and its children ───

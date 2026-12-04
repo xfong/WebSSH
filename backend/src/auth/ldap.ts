@@ -44,108 +44,125 @@ if (LDAP_CA_CERT_PATH && fs.existsSync(LDAP_CA_CERT_PATH)) {
   if (content.length > 0) caCert = content;
 }
 
-/** Build an ldapjs client for a given host using LDAPS (port 636). */
-function buildLdapsClient(host: string): ldap.Client {
-  const tlsOptions: Record<string, unknown> = {};
-  if (caCert) tlsOptions.ca = [caCert];
+/** Time limit for connecting and for each LDAP operation, per attempt. */
+const LDAP_TIMEOUT_MS = parseInt(process.env.LDAP_TIMEOUT_MS || '5000', 10);
 
-  return ldap.createClient({
-    url: `ldaps://${host}:636`,
-    tlsOptions,
-  });
+/**
+ * Outcome of one authentication attempt:
+ *   ok          — the server accepted the credentials
+ *   denied      — the server answered and rejected them (definitive)
+ *   unreachable — no usable answer (connect/TLS failure, timeout, ...)
+ */
+type AttemptResult = 'ok' | 'denied' | 'unreachable';
+
+type Transport = 'ldaps' | 'starttls' | 'plain';
+
+/**
+ * LDAP result codes that mean the server looked at the credentials and said
+ * no: 49 invalidCredentials, 32 noSuchObject (DN from the template does not
+ * exist). Anything else is treated as a transport problem so the next
+ * transport or server is tried.
+ */
+const DENIAL_CODES = new Set([49, 32]);
+
+function isDenial(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'number' && DENIAL_CODES.has(code);
 }
 
-/** Build an ldapjs client for a given host using STARTTLS (plain port 389, upgraded). */
-function buildStartTlsClient(host: string): ldap.Client {
-  const tlsOptions: Record<string, unknown> = {};
-  if (caCert) tlsOptions.ca = [caCert];
-
-  return ldap.createClient({
-    url: `ldap://${host}:389`,
-    // starttls is initiated explicitly after the client connects (see tryStartTlsBind).
-  });
+function tlsOptions(): Record<string, unknown> {
+  return caCert ? { ca: [caCert] } : {};
 }
 
-/** Attempt a bind over an already-connected LDAPS client. */
-function tryLdapsBind(client: ldap.Client, dn: string, password: string): Promise<boolean> {
+/**
+ * Makes one bind attempt against one host over one transport.
+ *
+ * ldapjs reports connection failures by emitting 'error' on the client and
+ * never calling queued callbacks, so this attaches an error listener (an
+ * unhandled 'error' event would crash the backend) and an overall timer.
+ */
+function attemptBind(
+  host: string,
+  transport: Transport,
+  dn: string,
+  password: string,
+): Promise<AttemptResult> {
   return new Promise((resolve) => {
-    client.bind(dn, password, (err) => {
-      client.destroy();
-      resolve(!err);
-    });
-  });
-}
-
-/** Attempt a STARTTLS upgrade followed by a bind. */
-function tryStartTlsBind(host: string, dn: string, password: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const tlsOptions: Record<string, unknown> = {};
-    if (caCert) tlsOptions.ca = [caCert];
-
-    const client = buildStartTlsClient(host);
-
-    client.starttls(tlsOptions, [], (tlsErr) => {
-      if (tlsErr) {
-        client.destroy();
-        return resolve(false);
-      }
-      client.bind(dn, password, (bindErr) => {
-        client.destroy();
-        resolve(!bindErr);
+    const url = transport === 'ldaps' ? `ldaps://${host}:636` : `ldap://${host}:389`;
+    let client: ldap.Client;
+    try {
+      client = ldap.createClient({
+        url,
+        tlsOptions: transport === 'ldaps' ? tlsOptions() : undefined,
+        connectTimeout: LDAP_TIMEOUT_MS,
+        timeout: LDAP_TIMEOUT_MS,
       });
-    });
-  });
-}
+    } catch {
+      return resolve('unreachable');
+    }
 
-/** Build a plain (unencrypted) ldapjs client for a given host (port 389). */
-function buildPlainClient(host: string): ldap.Client {
-  return ldap.createClient({ url: `ldap://${host}:389` });
+    let settled = false;
+    const finish = (result: AttemptResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { client.destroy(); } catch { /* ignore */ }
+      resolve(result);
+    };
+
+    // Covers connect + STARTTLS + bind; ldapjs's own timeouts do not cover
+    // every path (e.g. a refused connection leaves the bind queued).
+    const timer = setTimeout(() => finish('unreachable'), LDAP_TIMEOUT_MS * 3);
+
+    client.on('error', () => finish('unreachable'));
+    client.on('connectError', () => finish('unreachable'));
+    client.on('connectRefused', () => finish('unreachable'));
+    client.on('connectTimeout', () => finish('unreachable'));
+
+    const bind = () => {
+      client.bind(dn, password, (err) => {
+        if (!err) return finish('ok');
+        finish(isDenial(err) ? 'denied' : 'unreachable');
+      });
+    };
+
+    if (transport === 'starttls') {
+      client.starttls(tlsOptions(), [], (tlsErr) => {
+        if (tlsErr) return finish('unreachable');
+        bind();
+      });
+    } else {
+      bind();
+    }
+  });
 }
 
 /**
  * Try to authenticate a user against a single LDAP server.
- * Connection attempts are made in this order:
+ * Transports are tried in this order, stopping at the first definite answer
+ * (accepted or rejected):
  *   1. LDAPS       — port 636, TLS from the start
  *   2. STARTTLS    — port 389, upgraded to TLS
  *   3. Plain LDAP  — port 389, unencrypted. Only if LDAP_ALLOW_PLAINTEXT=true.
- * Returns true if authentication succeeded, false otherwise.
+ * Returns 'unreachable' only if no transport produced an answer.
  */
-async function tryServer(host: string, dn: string, password: string): Promise<boolean> {
-  // 1. Try LDAPS (port 636)
-  try {
-    const client = buildLdapsClient(host);
-    const ok = await tryLdapsBind(client, dn, password);
-    if (ok) return true;
-  } catch {
-    // LDAPS failed — try STARTTLS
-  }
+async function tryServer(host: string, dn: string, password: string): Promise<AttemptResult> {
+  const transports: Transport[] = ['ldaps', 'starttls'];
+  if (LDAP_ALLOW_PLAINTEXT) transports.push('plain');
 
-  // 2. Try STARTTLS (port 389, upgraded to TLS)
-  try {
-    const ok = await tryStartTlsBind(host, dn, password);
-    if (ok) return true;
-  } catch {
-    // STARTTLS also failed — try plain LDAP
+  for (const transport of transports) {
+    const result = await attemptBind(host, transport, dn, password);
+    if (result !== 'unreachable') return result;
   }
-
-  // 3. Try plain LDAP (port 389, unencrypted) — opt-in only
-  if (!LDAP_ALLOW_PLAINTEXT) return false;
-  try {
-    const client = buildPlainClient(host);
-    const ok = await tryLdapsBind(client, dn, password);
-    if (ok) return true;
-  } catch {
-    // Plain LDAP also failed
-  }
-
-  return false;
+  return 'unreachable';
 }
 
 /**
  * Authenticate a user against the configured LDAP servers.
- * Servers are tried in the order listed in LDAP_HOST.
- * The first server that successfully authenticates the user wins.
- * If all servers fail (or are unreachable), returns false.
+ * Servers are tried in the order listed in LDAP_HOST. A server that accepts
+ * or rejects the credentials ends the search; a server that cannot be
+ * reached is skipped and the next one is tried.
+ * Returns false if the credentials were rejected or no server was reachable.
  */
 export async function authenticateUser(username: string, password: string): Promise<boolean> {
   if (LDAP_HOSTS.length === 0) {
@@ -156,19 +173,12 @@ export async function authenticateUser(username: string, password: string): Prom
   const dn = LDAP_USER_DN_TEMPLATE.replace('{username}', escapeDnValue(username));
 
   for (const host of LDAP_HOSTS) {
-    try {
-      const ok = await tryServer(host, dn, password);
-      if (ok) return true;
-      // This server returned a definitive "wrong credentials" — no point trying
-      // other servers for a bad password. Return false immediately.
-      return false;
-    } catch {
-      // This server is unreachable or threw an unexpected error.
-      // Log and continue to the next server.
-      console.warn(`LDAP: server ${host} unreachable, trying next server.`);
-    }
+    const result = await tryServer(host, dn, password);
+    if (result === 'ok') return true;
+    if (result === 'denied') return false;
+    console.warn(`LDAP: server ${host} unreachable, trying next server.`);
   }
 
-  // All servers exhausted without a successful authentication.
+  console.error('LDAP: no configured server could be reached.');
   return false;
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
 
 export type Role = 'user' | 'admin';
 export type Theme = 'light' | 'dark' | 'system';
@@ -36,14 +36,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
-  function login(token: string, username: string, role: Role) {
+  // login, logout and setTheme keep the same identity across renders. Pages
+  // list them as effect dependencies; if they changed on every render (e.g.
+  // when the theme changes), those effects would tear down and reopen their
+  // sockets, which disposes the terminal and can trigger force_close_tabs.
+  const login = useCallback((token: string, username: string, role: Role) => {
     sessionStorage.setItem('token', token);
     sessionStorage.setItem('username', username);
     sessionStorage.setItem('role', role);
     setAuth({ token, username, role });
-  }
+  }, []);
 
-  function logout() {
+  const logout = useCallback(() => {
     // Invalidate the JWT on the server before clearing local state
     const currentToken = sessionStorage.getItem('token');
     if (currentToken) {
@@ -54,14 +58,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     sessionStorage.clear();
     setAuth({ token: null, username: null, role: null });
-  }
+  }, []);
 
-  function setTheme(t: Theme) {
+  const setTheme = useCallback((t: Theme) => {
     setThemeState(t);
-  }
+  }, []);
+
+  const value = useMemo(
+    () => ({ ...auth, login, logout, theme, setTheme }),
+    [auth, login, logout, theme, setTheme],
+  );
 
   return (
-    <AuthContext.Provider value={{ ...auth, login, logout, theme, setTheme }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );
