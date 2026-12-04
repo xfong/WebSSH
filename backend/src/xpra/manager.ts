@@ -5,12 +5,19 @@
  *
  * Architecture:
  *   - When a terminal session starts, an Xpra server is launched on the SSH
- *     host as the user via SSH: `xpra start :DISPLAY --bind-tcp=0.0.0.0:PORT`
+ *     host as the user via SSH: `xpra start :DISPLAY --bind-tcp=BIND_IP:PORT`
+ *     where BIND_IP is the Docker bridge gateway (XPRA_BIND_IP), so the
+ *     server is reachable by the nginx container but not from the network.
  *   - The Xpra server's built-in HTML5 HTTP/WebSocket server listens on PORT.
  *   - The backend nginx proxy forwards browser WebSocket connections to that port.
  *   - A background poller detects new X11 windows and creates child nodes in
  *     the session tree, broadcasting real-time tree updates to all clients.
  *   - When a terminal session is closed, the Xpra server is stopped via SSH.
+ *
+ * Only startXpraSession() needs the user's password (it runs before the
+ * user's SSH shell exists). Polling and stopping reuse the SSH connection of
+ * one of the user's live terminal sessions, so the password never has to be
+ * kept after the terminal is created.
  */
 
 import { Client as SSHClient } from 'ssh2';
@@ -22,6 +29,14 @@ const SSH_HOST = process.env.SSH_HOST || 'host.docker.internal';
 const SSH_PORT = parseInt(process.env.SSH_PORT || '22', 10);
 const XPRA_PORT_START = parseInt(process.env.XPRA_PORT_START || '10000', 10);
 const XPRA_PORT_END = parseInt(process.env.XPRA_PORT_END || '11000', 10);
+
+/**
+ * Address the Xpra HTML5 server binds to on the SSH host. Defaults to the
+ * pinned Docker bridge gateway (see docker-compose.yml), which is the address
+ * nginx proxies /xpra-proxy/PORT/ to. Never bind to 0.0.0.0: Xpra is started
+ * without its own authentication, so the bind address limits who can reach it.
+ */
+const XPRA_BIND_IP = process.env.XPRA_BIND_IP || '172.18.0.1';
 
 /** Redis key for the set of in-use Xpra ports. */
 const PORT_POOL_KEY = 'xpra:ports:used';
@@ -58,6 +73,11 @@ export async function releaseXpraPort(port: number): Promise<void> {
   await redis.srem(PORT_POOL_KEY, port);
 }
 
+/** True if the port lies inside the configured Xpra port range. */
+export function isXpraPort(port: number): boolean {
+  return Number.isInteger(port) && port >= XPRA_PORT_START && port <= XPRA_PORT_END;
+}
+
 // ── Session lifecycle ─────────────────────────────────────────────────────────
 
 /**
@@ -77,10 +97,11 @@ export async function startXpraSession(
   const port = await allocateXpraPort();
   const display = port - XPRA_PORT_START + 10; // :10, :11, ...
 
-  // Start Xpra on the SSH host as the user
-  await _sshExec(username, password, [
+  // Start Xpra on the SSH host as the user. This is the only call that needs
+  // the password: the user's SSH shell does not exist yet at this point.
+  await _sshExecWithPassword(username, password, [
     'xpra', 'start', `:${display}`,
-    `--bind-tcp=0.0.0.0:${port}`,
+    `--bind-tcp=${XPRA_BIND_IP}:${port}`,
     '--html=on',
     '--daemon=yes',
     '--exit-with-children=no',
@@ -105,15 +126,25 @@ export async function startXpraSession(
 
 /**
  * Stops the Xpra server for a user and releases the port.
+ * @param client  A live SSH connection for the user (from one of their
+ *                terminal sessions), used to run `xpra stop`. If none is
+ *                available the remote server cannot be stopped; the port is
+ *                still released and a warning is logged.
  */
-export async function stopXpraSession(username: string, password: string): Promise<void> {
+export async function stopXpraSession(username: string, client?: SSHClient): Promise<void> {
   const session = sessions.get(username);
   if (!session) return;
 
-  try {
-    await _sshExec(username, password, `xpra stop :${session.display}`);
-  } catch {
-    // Ignore — session may already be gone
+  if (client) {
+    try {
+      await _sshExecOnClient(client, `xpra stop :${session.display}`);
+    } catch {
+      // Ignore — session may already be gone
+    }
+  } else {
+    console.warn(
+      `[Xpra] No live SSH connection for ${username}; cannot run "xpra stop :${session.display}".`,
+    );
   }
 
   sessions.delete(username);
@@ -128,6 +159,21 @@ export async function stopXpraSession(username: string, password: string): Promi
  */
 export function getXpraSession(username: string): XpraSession | null {
   return sessions.get(username) ?? null;
+}
+
+/**
+ * Returns the Xpra port currently recorded for a user, or null.
+ * Reads Redis rather than the in-memory map so the answer survives a backend
+ * restart for as long as the session metadata does.
+ */
+export async function getXpraPortForUser(username: string): Promise<number | null> {
+  const raw = await redis.get(sessionKey(username));
+  if (!raw) return null;
+  try {
+    return (JSON.parse(raw) as XpraSession).port ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -151,14 +197,14 @@ export interface XpraWindow {
  */
 export async function listXpraWindows(
   username: string,
-  password: string,
+  client: SSHClient,
 ): Promise<XpraWindow[]> {
   const session = sessions.get(username);
   if (!session) return [];
 
   try {
-    const output = await _sshExec(
-      username, password,
+    const output = await _sshExecOnClient(
+      client,
       `xpra info :${session.display} 2>/dev/null | grep -E "^windows\\.[0-9]+\\.title=" || true`,
     );
     // Parse lines like: windows.4194314.title=xclock
@@ -181,9 +227,9 @@ export async function listXpraWindows(
  */
 export async function diffXpraWindows(
   username: string,
-  password: string,
+  client: SSHClient,
 ): Promise<{ added: XpraWindow[]; removed: XpraWindow[] }> {
-  const current = await listXpraWindows(username, password);
+  const current = await listXpraWindows(username, client);
   const currentMap = new Map(current.map((w) => [w.wid, w]));
 
   const rawPrev = await redis.get(windowsKey(username));
@@ -223,32 +269,41 @@ export async function restoreXpraSessions(): Promise<void> {
 // ── Private helpers ───────────────────────────────────────────────────────────
 
 /**
- * Executes a shell command on the SSH host as the given user.
- * Returns stdout as a string.
+ * Runs a command over an existing SSH connection and returns stdout.
+ * The connection is left open (it belongs to a terminal session).
  */
-function _sshExec(username: string, password: string, command: string): Promise<string> {
+function _sshExecOnClient(client: SSHClient, command: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    client.exec(command, (err, stream) => {
+      if (err) return reject(err);
+      let stdout = '';
+      let stderr = '';
+      stream.on('data', (d: Buffer) => { stdout += d.toString(); });
+      stream.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
+      stream.on('close', (code: number) => {
+        if (code !== 0 && stderr) {
+          reject(new Error(`SSH command failed (exit ${code}): ${stderr.trim()}`));
+        } else {
+          resolve(stdout);
+        }
+      });
+    });
+  });
+}
+
+/**
+ * Opens a one-off SSH connection as the given user, runs a command, and
+ * closes the connection. Returns stdout. The password is used only for this
+ * connection and is not retained.
+ */
+function _sshExecWithPassword(username: string, password: string, command: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const client = new SSHClient();
-    let stdout = '';
-    let stderr = '';
 
     client.on('ready', () => {
-      client.exec(command, (err, stream) => {
-        if (err) {
-          client.end();
-          return reject(err);
-        }
-        stream.on('data', (d: Buffer) => { stdout += d.toString(); });
-        stream.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-        stream.on('close', (code: number) => {
-          client.end();
-          if (code !== 0 && stderr) {
-            reject(new Error(`SSH command failed (exit ${code}): ${stderr.trim()}`));
-          } else {
-            resolve(stdout);
-          }
-        });
-      });
+      _sshExecOnClient(client, command)
+        .then(resolve, reject)
+        .finally(() => client.end());
     });
 
     client.on('error', reject);

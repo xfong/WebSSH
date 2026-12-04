@@ -337,6 +337,7 @@ echo "  Secrets written to docker/secrets/ (admin_hash, jwt_secret)."
 # All variables must be exported so that Python's os.environ can access them.
 export SERVER_HOSTNAME ADMIN_USERNAME
 export LDAP_HOST LDAP_BASE_DN LDAP_USER_DN_TEMPLATE SSH_HOST SSH_PORT ENV_FILE
+export LDAP_ALLOW_PLAINTEXT="${LDAP_ALLOW_PLAINTEXT:-}"
 export HTTPS_PORT HTTP_PORT XPRA_PORT_START XPRA_PORT_END
 # WEBSSH_GID is written to .env so docker-compose.yml can use it in group_add
 # to grant the app container access to the PAM helper Unix socket.
@@ -360,6 +361,7 @@ lines = [
     "LDAP_BASE_DN=" + os.environ["LDAP_BASE_DN"],
     "LDAP_USER_DN_TEMPLATE=" + os.environ["LDAP_USER_DN_TEMPLATE"],
     "LDAP_CA_CERT_PATH=/app/certs/ldap-ca.crt",
+    "LDAP_ALLOW_PLAINTEXT=" + os.environ.get("LDAP_ALLOW_PLAINTEXT", ""),
     "SSH_HOST=" + os.environ["SSH_HOST"],
     "SSH_PORT=" + os.environ["SSH_PORT"],
     "REDIS_HOST=redis",

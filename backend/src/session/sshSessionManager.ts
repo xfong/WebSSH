@@ -231,6 +231,26 @@ export function getSession(nodeId: string): ManagedSession | undefined {
   return sessions.get(nodeId);
 }
 
+/**
+ * Returns the SSH client of a live session belonging to the user, or
+ * undefined if the user has none. Used to run helper commands (Xpra polling
+ * and shutdown) over an existing authenticated connection, so the user's
+ * password does not need to be kept after the terminal is created.
+ *
+ * @param excludeNodeId  Skip this session (e.g. one that is about to close).
+ */
+export function getUserSSHClient(
+  username: string,
+  excludeNodeId?: string,
+): SSHSession['client'] | undefined {
+  for (const s of sessions.values()) {
+    if (s.username === username && s.nodeId !== excludeNodeId) {
+      return s.sshSession.client;
+    }
+  }
+  return undefined;
+}
+
 // ── Private helpers ───────────────────────────────────────────────────────────
 
 /** Appends a chunk to the Redis buffer and trims to BUFFER_MAX_CHUNKS. */

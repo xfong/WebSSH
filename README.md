@@ -6,7 +6,7 @@ A browser-based SSH terminal and X11 GUI application platform for cluster access
 
 ## Features
 
-- **LDAP authentication** with LDAPS-first, plain LDAP fallback
+- **LDAP authentication** over LDAPS or STARTTLS (unencrypted LDAP only if `LDAP_ALLOW_PLAINTEXT=true`)
 - **Persistent SSH sessions** that survive browser close
 - **X11 GUI streaming** via Xpra HTML5 client, each app in its own browser tab
 - **Session hierarchy tree** (Windows Explorer-style) with real-time updates
@@ -147,4 +147,6 @@ The administrator account is a local account (not LDAP). Its username and bcrypt
 - The self-signed TLS certificate is valid for 10 years. Replace it with a certificate from your internal CA if available.
 - The LDAP CA certificate must be placed at the path specified in `.env` (`LDAP_CA_CERT_PATH`) and mounted into the backend container.
 - The `.env` file contains sensitive secrets. Ensure it is not committed to version control (it is listed in `.gitignore`).
-- User SSH passwords are held in Redis with a 5-minute TTL solely for the purpose of establishing the SSH connection. They are never logged or persisted beyond this window.
+- When a user opens a new terminal, their password is used once to start their Xpra server and open the SSH session, then discarded. It is never written to Redis, logs, or disk, and is not kept in memory afterwards; later Xpra commands reuse the user's open SSH connection.
+- GUI sessions (`/xpra-proxy/PORT/`) are checked by the backend on every request through nginx `auth_request`. Access needs a short-lived, path-scoped HttpOnly cookie that only the session owner or an admin can obtain. Xpra listens only on the Docker bridge gateway (`XPRA_BIND_IP`, default `172.18.0.1`), not on all interfaces.
+- Xpra itself runs without its own authentication. Other local accounts on the SSH host can still connect to `172.18.0.1:PORT` directly; restrict this with a firewall rule if untrusted users have shell access to the host.

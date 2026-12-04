@@ -10,10 +10,10 @@
  *   - Handle disconnect (tree window close): signal all device tabs to close.
  *   - Poll Xpra for new/closed GUI windows and update the session tree in real-time.
  *
- * The password is used only at session creation time and is never stored
- * in Redis. Once the SSH session is open, the password is no longer needed.
- * The Xpra manager also needs the password to run SSH commands; it is kept
- * in a per-user in-memory map (cleared on session termination).
+ * The password is used only while handling new_terminal (to start Xpra and
+ * open the SSH session) and is not stored anywhere afterwards. Later Xpra
+ * commands (window polling, shutdown) run over the SSH connection of one of
+ * the user's live terminal sessions.
  */
 
 import { Server as SocketIOServer, Namespace, Socket } from 'socket.io';
@@ -32,6 +32,7 @@ import {
   terminateSession,
   terminateAllUserSessions,
   hasSession,
+  getUserSSHClient,
 } from '../session/sshSessionManager';
 import {
   startXpraSession,
@@ -41,10 +42,6 @@ import {
   XpraWindow,
 } from '../xpra/manager';
 import { AuthPayload } from '../middleware/auth';
-
-// ── Per-user password cache (in-memory only, never persisted) ─────────────────
-// Needed so the Xpra window poller can run SSH commands without re-prompting.
-const _passwordCache = new Map<string, string>();
 
 // ── Xpra window poller ────────────────────────────────────────────────────────
 // Maps username → xpraWindow nodeId (keyed by wid)
@@ -78,14 +75,15 @@ async function _pollXpraWindows(
   username: string,
   terminalNodeId: string,
 ): Promise<void> {
-  const password = _passwordCache.get(username);
-  if (!password) return;
+  // Run `xpra info` over one of the user's live SSH connections.
+  const client = getUserSSHClient(username);
+  if (!client) return;
 
   const xpraSession = getXpraSession(username);
   if (!xpraSession) return;
 
   try {
-    const { added, removed } = await diffXpraWindows(username, password);
+    const { added, removed } = await diffXpraWindows(username, client);
 
     let changed = false;
 
@@ -212,9 +210,6 @@ export function registerControlNamespace(
       // Create the node in the session store
       const node = await createNode(auth.username, 'terminal', null, name);
 
-      // Cache the password for Xpra SSH commands (in-memory only)
-      _passwordCache.set(auth.username, data.password);
-
       // Start Xpra server for this user BEFORE opening the SSH PTY so we know
       // the display number to set in the shell environment via DISPLAY=:N.
       let xpraEnv: Record<string, string> | undefined;
@@ -228,7 +223,7 @@ export function registerControlNamespace(
       }
 
       // Start the persistent SSH session with DISPLAY set to the Xpra virtual display.
-      // The password is used here and never stored anywhere except the in-memory cache.
+      // The password is used here and is not stored after this handler returns.
       try {
         await startSession(node.nodeId, auth.username, data.password, 80, 24, xpraEnv);
       } catch (err) {
@@ -259,24 +254,17 @@ export function registerControlNamespace(
       if (!node) return;
       if (auth.role !== 'admin' && node.username !== auth.username) return;
 
+      // If this is a terminal node, stop Xpra and polling. This must happen
+      // BEFORE the SSH session is terminated: `xpra stop` runs over the
+      // user's live SSH connection.
+      if (node.type === 'terminal' && node.parentId === null) {
+        _stopPolling(node.username);
+        await stopXpraSession(node.username, getUserSSHClient(node.username)).catch(() => {});
+        _xpraWindowNodes.delete(node.username);
+      }
+
       await _terminateNodeAndChildren(data.nodeId);
       await deleteNode(data.nodeId);
-
-      // If this was a terminal node, stop Xpra and polling
-      if (node.type === 'terminal' && node.parentId === null) {
-        const password = _passwordCache.get(node.username);
-        if (password) {
-          _stopPolling(node.username);
-          await stopXpraSession(node.username, password).catch(() => {});
-          _xpraWindowNodes.delete(node.username);
-          // Only clear password cache if user has no more terminal sessions
-          const remaining = await getUserNodes(node.username);
-          const hasMoreTerminals = remaining.some((n) => n.type === 'terminal');
-          if (!hasMoreTerminals) {
-            _passwordCache.delete(node.username);
-          }
-        }
-      }
 
       await broadcastTree(ns, node.username);
       ns.to(`node:${data.nodeId}`).emit('force_close_tabs', { nodeId: data.nodeId });
@@ -301,13 +289,10 @@ export function registerControlNamespace(
         await broadcastTree(ns, targetUsername);
         ns.to(`node:${data.nodeId}`).emit('force_close_tabs', { nodeId: data.nodeId });
       } else {
-        // Terminate ALL sessions for the user
+        // Terminate ALL sessions for the user. Stop Xpra first, while the
+        // user's SSH connections are still open to run `xpra stop`.
         _stopPolling(targetUsername);
-        const password = _passwordCache.get(targetUsername);
-        if (password) {
-          await stopXpraSession(targetUsername, password).catch(() => {});
-        }
-        _passwordCache.delete(targetUsername);
+        await stopXpraSession(targetUsername, getUserSSHClient(targetUsername)).catch(() => {});
         _xpraWindowNodes.delete(targetUsername);
 
         await terminateAllUserSessions(targetUsername, data.force);

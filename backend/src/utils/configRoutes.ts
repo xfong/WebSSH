@@ -1,7 +1,34 @@
 import { Express, Request, Response } from 'express';
 import os from 'os';
+import jwt from 'jsonwebtoken';
 import { verifyToken } from '../middleware/auth';
 import { getNode } from '../session/store';
+import { getXpraPortForUser, isXpraPort } from '../xpra/manager';
+import { JWT_SECRET } from './secrets';
+
+/** Name of the cookie that authorises access to /xpra-proxy/PORT/. */
+const XPRA_COOKIE = 'webssh_xpra';
+
+/** Claims carried by the Xpra proxy cookie. */
+interface XpraProxyClaims {
+  purpose: 'xpra-proxy';
+  viewer: string;   // who is viewing (owner or admin)
+  owner: string;    // whose Xpra session this is
+  port: number;
+}
+
+/** Reads one cookie value from a raw Cookie header. */
+function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
 
 export function registerConfigRoutes(app: Express): void {
   /**
@@ -52,8 +79,66 @@ export function registerConfigRoutes(app: Express): void {
       return res.status(503).json({ error: 'No Xpra port assigned to this session' });
     }
 
+    // Issue a cookie scoped to this one proxy path. nginx checks it (via
+    // GET /api/v1/xpra-auth) on every request to /xpra-proxy/PORT/..., because
+    // the iframe and the Xpra HTML5 client cannot send an Authorization header.
+    // The cookie expires together with the user's login token.
+    const proxyPath = `/xpra-proxy/${node.xpraPort}/`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const loginExp = (auth as { exp?: number }).exp ?? nowSec + 12 * 3600;
+    const ttlSec = Math.max(loginExp - nowSec, 1);
+    const claims: XpraProxyClaims = {
+      purpose: 'xpra-proxy',
+      viewer: auth.username,
+      owner: node.username,
+      port: node.xpraPort,
+    };
+    const cookieToken = jwt.sign(claims, JWT_SECRET, { expiresIn: ttlSec });
+    res.cookie(XPRA_COOKIE, cookieToken, {
+      path: proxyPath,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'strict',
+      maxAge: ttlSec * 1000,
+    });
+
     // Return the nginx proxy URL — the browser loads this as an iframe src
-    const proxyUrl = `/xpra-proxy/${node.xpraPort}/`;
-    return res.json({ url: proxyUrl, port: node.xpraPort });
+    return res.json({ url: proxyPath, port: node.xpraPort });
+  });
+
+  /**
+   * GET /api/v1/xpra-auth
+   * Called by nginx (auth_request) before proxying any /xpra-proxy/PORT/...
+   * request. nginx passes the original URI in X-Original-URI and forwards the
+   * browser's cookies. Returns 204 if the cookie authorises that port, else
+   * 401/403. Response bodies are ignored by nginx.
+   */
+  app.get('/api/v1/xpra-auth', async (req: Request, res: Response) => {
+    const originalUri = req.header('X-Original-URI') || '';
+    const m = originalUri.match(/^\/xpra-proxy\/(\d{1,5})(?:[/?]|$)/);
+    if (!m) return res.sendStatus(403);
+    const port = parseInt(m[1], 10);
+    if (!isXpraPort(port)) return res.sendStatus(403);
+
+    const token = readCookie(req.headers.cookie, XPRA_COOKIE);
+    if (!token) return res.sendStatus(401);
+
+    let claims: XpraProxyClaims;
+    try {
+      claims = jwt.verify(token, JWT_SECRET) as XpraProxyClaims;
+    } catch {
+      return res.sendStatus(401);
+    }
+    if (claims.purpose !== 'xpra-proxy' || claims.port !== port) {
+      return res.sendStatus(403);
+    }
+
+    // The port must still belong to the owner's Xpra session. Ports are
+    // reused after a session stops, so an old cookie must not open a newer
+    // session that happens to get the same port.
+    const currentPort = await getXpraPortForUser(claims.owner);
+    if (currentPort !== port) return res.sendStatus(403);
+
+    return res.sendStatus(204);
   });
 }

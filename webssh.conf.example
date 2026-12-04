@@ -64,6 +64,14 @@ LDAP_USER_DN_TEMPLATE=
 #   Example: /usr/local/share/ca-certificates/ldap-ca.crt
 LDAP_CA_CERT_PATH=
 
+# LDAP_ALLOW_PLAINTEXT
+#   Set to true to let the direct-LDAP fallback use unencrypted LDAP on port
+#   389 when both LDAPS (636) and STARTTLS fail. This sends user passwords in
+#   clear text over the network. Leave blank (the default) unless your LDAP
+#   server offers no TLS at all.
+#   Example: true
+LDAP_ALLOW_PLAINTEXT=
+
 # ── PAM Authentication ───────────────────────────────────────────────────────
 
 # PAM_SERVICE

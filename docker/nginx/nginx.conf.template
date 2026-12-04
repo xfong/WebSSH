@@ -37,15 +37,19 @@ http {
         # ── Xpra HTML5 proxy ──────────────────────────────────────────────────
         # Proxies the Xpra HTML5 server running on the SSH host.
         # URL format: /xpra-proxy/PORT/...
-        # The port is extracted from the URL and used to proxy to SSH_HOST:PORT.
+        # The port is extracted from the URL and used to proxy to the pinned
+        # Docker bridge gateway (172.18.0.1), where Xpra listens.
         # Both HTTP (for static assets) and WebSocket (for the Xpra protocol)
         # are supported.
         #
-        # The backend validates the JWT and port before the browser accesses
-        # this path (via GET /api/v1/xpra-url/:nodeId which returns the URL).
-        # nginx itself does not enforce auth here — the Xpra HTML5 server
-        # is only reachable from within the Docker network via host.docker.internal.
-        location ~ ^/xpra-proxy/(\d+)(/.*)?$ {
+        # Access control: Xpra itself runs without authentication, so EVERY
+        # request here is checked by the backend first (auth_request). The
+        # browser gets a path-scoped HttpOnly cookie from
+        # GET /api/v1/xpra-url/:nodeId, which only the node owner or an admin
+        # can call. The backend also rejects ports outside XPRA_PORT_START..END
+        # and ports that no longer belong to that user's Xpra session.
+        location ~ "^/xpra-proxy/(\d{1,5})(/.*)?$" {
+            auth_request /_xpra_auth;
             set $xpra_port $1;
             set $xpra_path $2;
             # Default path to / if not specified
@@ -65,6 +69,20 @@ http {
             proxy_read_timeout 86400s;
             # Allow the Xpra HTML5 client to be embedded in an iframe
             add_header X-Frame-Options "SAMEORIGIN";
+        }
+
+        # ── Internal: Xpra proxy access check (auth_request subrequest) ───────
+        # Not reachable from outside ("internal"). Forwards the browser's
+        # cookies and the original URI to the backend; 2xx allows the request,
+        # 401/403 deny it.
+        location = /_xpra_auth {
+            internal;
+            proxy_pass              http://app_backend/api/v1/xpra-auth;
+            proxy_pass_request_body off;
+            proxy_set_header        Content-Length "";
+            proxy_set_header        X-Original-URI $request_uri;
+            proxy_set_header        Cookie $http_cookie;
+            proxy_set_header        Host $host;
         }
 
         # ── Socket.IO (WebSocket + HTTP long-poll fallback) ─────────────────

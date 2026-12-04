@@ -3,8 +3,9 @@ import fs from 'fs';
 
 // LDAP_HOST may be a comma-separated list of hostnames/IPs.
 // Servers are tried in order; the first one that successfully authenticates
-// the user wins. Plain LDAP (unencrypted) is never used — only LDAPS and
-// STARTTLS are attempted.
+// the user wins. Only LDAPS and STARTTLS are attempted by default. Plain
+// (unencrypted) LDAP sends the password in clear text and is used only when
+// LDAP_ALLOW_PLAINTEXT=true is set explicitly.
 // Strip any ldap:// or ldaps:// protocol prefix that may have been included
 // in the LDAP_HOST config value (e.g. "ldaps://host.example.com").
 // The code constructs the correct URL scheme internally.
@@ -15,6 +16,26 @@ const LDAP_HOSTS: string[] = (process.env.LDAP_HOST || '')
 
 const LDAP_USER_DN_TEMPLATE = process.env.LDAP_USER_DN_TEMPLATE!;
 const LDAP_CA_CERT_PATH = process.env.LDAP_CA_CERT_PATH;
+const LDAP_ALLOW_PLAINTEXT = (process.env.LDAP_ALLOW_PLAINTEXT || '').toLowerCase() === 'true';
+
+/**
+ * Escapes a value for use inside an LDAP distinguished name (RFC 4514 §2.4),
+ * so a username such as "x,ou=admins" cannot change the structure of the DN
+ * built from LDAP_USER_DN_TEMPLATE.
+ */
+export function escapeDnValue(value: string): string {
+  const chars = [...value];
+  return chars
+    .map((c, i) => {
+      if (c === '\0') return '\\00';
+      if ('\\,+"<>;='.includes(c)) return '\\' + c;
+      // A leading space or '#', and a trailing space, must be escaped.
+      if (i === 0 && (c === ' ' || c === '#')) return '\\' + c;
+      if (i === chars.length - 1 && c === ' ') return '\\' + c;
+      return c;
+    })
+    .join('');
+}
 
 // Load the CA certificate once at startup (if provided).
 let caCert: Buffer | undefined;
@@ -86,7 +107,7 @@ function buildPlainClient(host: string): ldap.Client {
  * Connection attempts are made in this order:
  *   1. LDAPS       — port 636, TLS from the start
  *   2. STARTTLS    — port 389, upgraded to TLS
- *   3. Plain LDAP  — port 389, unencrypted (fallback of last resort)
+ *   3. Plain LDAP  — port 389, unencrypted. Only if LDAP_ALLOW_PLAINTEXT=true.
  * Returns true if authentication succeeded, false otherwise.
  */
 async function tryServer(host: string, dn: string, password: string): Promise<boolean> {
@@ -107,7 +128,8 @@ async function tryServer(host: string, dn: string, password: string): Promise<bo
     // STARTTLS also failed — try plain LDAP
   }
 
-  // 3. Try plain LDAP (port 389, unencrypted)
+  // 3. Try plain LDAP (port 389, unencrypted) — opt-in only
+  if (!LDAP_ALLOW_PLAINTEXT) return false;
   try {
     const client = buildPlainClient(host);
     const ok = await tryLdapsBind(client, dn, password);
@@ -131,7 +153,7 @@ export async function authenticateUser(username: string, password: string): Prom
     return false;
   }
 
-  const dn = LDAP_USER_DN_TEMPLATE.replace('{username}', username);
+  const dn = LDAP_USER_DN_TEMPLATE.replace('{username}', escapeDnValue(username));
 
   for (const host of LDAP_HOSTS) {
     try {
