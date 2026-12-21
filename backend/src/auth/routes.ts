@@ -3,6 +3,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { authenticateViaPam } from './pam';
 import { authenticateUser as authenticateViaLdap } from './ldap';
 import { authenticateAdmin } from './admin';
+import { closeXpraStreams } from '../xpra/proxy';
 import { signLoginToken, verifyLoginToken, revokeToken } from '../utils/tokens';
 
 /** Socket.IO namespaces whose sockets are closed when their token is revoked. */
@@ -106,7 +107,8 @@ export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
    * POST /api/v1/auth/logout
    * Header: Authorization: Bearer <token>
    * Revokes the token server-side (its jti is stored in Redis until the
-   * token's expiry) and disconnects every socket that authenticated with it.
+   * token's expiry) and disconnects every socket and GUI stream that
+   * authenticated with it.
    * SSH sessions are not terminated — they keep running as before.
    * Always returns 200 so the client can finish its local logout.
    */
@@ -116,6 +118,7 @@ export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
       try {
         const payload = await verifyLoginToken(authHeader.slice(7));
         await revokeToken(payload);
+        closeXpraStreams(payload.jti);
         for (const name of AUTHENTICATED_NAMESPACES) {
           const sockets = await io.of(name).fetchSockets();
           for (const s of sockets) {

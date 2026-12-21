@@ -34,41 +34,41 @@ http {
             try_files $uri $uri/ /index.html;
         }
 
-        # ── Xpra HTML5 proxy ──────────────────────────────────────────────────
-        # Proxies the Xpra HTML5 server running on the SSH host.
+        # ── Xpra HTML5 client ─────────────────────────────────────────────────
         # URL format: /xpra-proxy/PORT/...
-        # The port is extracted from the URL and used to proxy to the pinned
-        # Docker bridge gateway (172.18.0.1), where Xpra listens.
-        # Both HTTP (for static assets) and WebSocket (for the Xpra protocol)
-        # are supported.
         #
-        # Access control: Xpra itself runs without authentication, so EVERY
-        # request here is checked by the backend first (auth_request). The
-        # browser gets a path-scoped HttpOnly cookie from
-        # GET /api/v1/xpra-url/:nodeId, which only the node owner or an admin
-        # can call. The backend also rejects ports outside XPRA_PORT_START..END
-        # and ports that no longer belong to that user's Xpra session.
-        location ~ "^/xpra-proxy/(\d{1,5})(/.*)?$" {
-            auth_request /_xpra_auth;
-            set $xpra_port $1;
-            set $xpra_path $2;
-            # Default path to / if not specified
-            if ($xpra_path = "") {
-                set $xpra_path /;
+        # The client's static files come from the host's root-owned xpra-html5
+        # package (mounted read-only), never from the user's Xpra process:
+        # scripts served by that process would run with the login of whoever
+        # is viewing the session, including an admin.
+        #
+        # WebSocket upgrades go to the backend, which checks access itself and
+        # tunnels them to the owner's private Unix socket over SSH.
+        #
+        # Access to the static files is checked with auth_request. The browser
+        # gets a path-scoped HttpOnly cookie from GET /api/v1/xpra-url/:nodeId,
+        # which only the node owner or an admin can call.
+        location ~ "^/xpra-proxy/\d{1,5}(/.*)$" {
+            error_page 418 = @xpra_stream;
+            if ($http_upgrade) {
+                return 418;
             }
-            # Use the pinned host gateway IP (172.18.0.1) instead of
-            # host.docker.internal, which may resolve to the wrong bridge.
-            proxy_pass         http://172.18.0.1:$xpra_port$xpra_path$is_args$args;
+            auth_request /_xpra_auth;
+            alias /usr/share/xpra/www$1;
+            index index.html;
+            # Allow the client to be embedded in this site's own iframe
+            add_header X-Frame-Options "SAMEORIGIN";
+        }
+
+        location @xpra_stream {
+            proxy_pass         http://app_backend;
             proxy_http_version 1.1;
             proxy_set_header   Upgrade $http_upgrade;
             proxy_set_header   Connection "upgrade";
             proxy_set_header   Host $host;
-            proxy_set_header   X-Real-IP $remote_addr;
-            proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header   X-Forwarded-Proto $scheme;
             proxy_read_timeout 86400s;
-            # Allow the Xpra HTML5 client to be embedded in an iframe
-            add_header X-Frame-Options "SAMEORIGIN";
+            proxy_send_timeout 86400s;
+            proxy_buffering    off;
         }
 
         # ── Internal: Xpra proxy access check (auth_request subrequest) ───────

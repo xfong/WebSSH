@@ -9,6 +9,7 @@ import { authMiddleware } from './middleware/auth';
 import { JWT_SECRET, getAdminHash } from './utils/secrets';
 import { restoreXpraSessions } from './xpra/manager';
 import { isAllowedOrigin } from './utils/origin';
+import { handleXpraUpgrade } from './xpra/proxy';
 
 // ── Startup validation ────────────────────────────────────────────────────────
 // Fail fast with a clear error if required secrets are missing.
@@ -55,6 +56,20 @@ const io = new SocketIOServer(httpServer, {
   // root namespace (which has no namespace middleware support in Socket.IO v4)
   // and prevents socket.data from being populated before namespace handlers fire.
   transports: ['websocket', 'polling'],
+  // Engine.IO would otherwise close upgrades for other paths after a second,
+  // including GUI streams. They are routed below instead.
+  destroyUpgrade: false,
+});
+
+// ── GUI streams ───────────────────────────────────────────────────────────────
+httpServer.on('upgrade', (req, socket, head) => {
+  const url = req.url || '';
+  if (url.startsWith('/socket.io/')) return; // handled by Socket.IO
+  if (url.startsWith('/xpra-proxy/')) {
+    void handleXpraUpgrade(req, socket, head);
+  } else {
+    socket.destroy();
+  }
 });
 
 // ── REST routes ───────────────────────────────────────────────────────────────
