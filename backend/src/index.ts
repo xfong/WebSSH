@@ -8,6 +8,7 @@ import { registerTerminalNamespace } from './ws/terminal';
 import { authMiddleware } from './middleware/auth';
 import { JWT_SECRET, getAdminHash } from './utils/secrets';
 import { restoreXpraSessions } from './xpra/manager';
+import { removeDeadTerminals } from './session/sshSessionManager';
 import { isAllowedOrigin } from './utils/origin';
 import { handleXpraUpgrade } from './xpra/proxy';
 
@@ -91,6 +92,8 @@ registerTerminalNamespace(io, authMiddleware);
 // another port. A Redis failure here is logged but does not stop startup.
 restoreXpraSessions()
   .catch((err) => console.error(`[Xpra] Failed to restore sessions: ${(err as Error).message}`))
+  .then(removeDeadTerminals)
+  .catch((err) => console.error(`[SSH] Failed to remove dead terminals: ${(err as Error).message}`))
   .finally(() => {
     httpServer.listen(PORT, () => {
       console.log(`WebSSH backend listening on port ${PORT}`);

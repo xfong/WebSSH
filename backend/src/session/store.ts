@@ -103,6 +103,23 @@ export async function getAllActiveUsers(): Promise<string[]> {
 }
 
 /**
+ * Deletes every node. For use at startup only: terminals are SSH connections
+ * held by the backend process, so none of them survive a restart.
+ * Returns the IDs of the deleted nodes.
+ */
+export async function deleteAllNodes(): Promise<string[]> {
+  const deleted: string[] = [];
+  for (const username of await getAllActiveUsers()) {
+    const ids = await redis.smembers(userNodesKey(username));
+    if (ids.length > 0) await redis.del(...ids.map(nodeKey));
+    await redis.del(userNodesKey(username));
+    await redis.srem(allUsersKey(), username);
+    deleted.push(...ids);
+  }
+  return deleted;
+}
+
+/**
  * Build a nested tree structure for a user's sessions.
  */
 export interface TreeNode extends SessionNode {

@@ -151,22 +151,40 @@ async function _uniqueWindowName(username: string, title: string): Promise<strin
 // ── Per-user Xpra poll intervals ──────────────────────────────────────────────
 const _pollIntervals = new Map<string, ReturnType<typeof setInterval>>();
 
+/** Checks in progress, by username. */
+const _activePolls = new Map<string, Promise<void>>();
+
+/** Longest wait for a check in progress when polling stops. */
+const POLL_STOP_TIMEOUT_MS = 5000;
+
 function _startPolling(ns: Namespace, username: string, terminalNodeId: string): void {
   if (_pollIntervals.has(username)) return; // already polling
-  const interval = setInterval(
-    () => _pollXpraWindows(ns, username, terminalNodeId),
-    3000,
-  );
+  const interval = setInterval(() => {
+    // On a busy host a check can outlast the interval. Overlapping checks
+    // would add the same window twice.
+    if (_activePolls.has(username)) return;
+    const poll = _pollXpraWindows(ns, username, terminalNodeId)
+      .finally(() => _activePolls.delete(username));
+    _activePolls.set(username, poll);
+  }, 3000);
   _pollIntervals.set(username, interval);
   console.log(`[Xpra] Started window polling for ${username}`);
 }
 
-function _stopPolling(username: string): void {
+/**
+ * Stops polling and waits for a check in progress, which could otherwise add
+ * windows under a terminal that is being closed.
+ */
+async function _stopPolling(username: string): Promise<void> {
   const interval = _pollIntervals.get(username);
   if (interval) {
     clearInterval(interval);
     _pollIntervals.delete(username);
     console.log(`[Xpra] Stopped window polling for ${username}`);
+  }
+  const active = _activePolls.get(username);
+  if (active) {
+    await Promise.race([active, new Promise((r) => setTimeout(r, POLL_STOP_TIMEOUT_MS))]);
   }
 }
 
@@ -345,7 +363,7 @@ export function registerControlNamespace(
       } else {
         // Terminate ALL sessions for the user. Stop Xpra first, while the
         // user's SSH connections are still open to run `xpra stop`.
-        _stopPolling(targetUsername);
+        await _stopPolling(targetUsername);
         await stopXpraSession(targetUsername, getUserSSHClient(targetUsername)).catch(() => {});
         _xpraWindowNodes.delete(targetUsername);
 
@@ -411,7 +429,7 @@ async function _beforeTerminalCloses(
   );
 
   if (others.length === 0) {
-    _stopPolling(username);
+    await _stopPolling(username);
     if (client === null) {
       detachXpraSession(username);
     } else {
@@ -424,7 +442,7 @@ async function _beforeTerminalCloses(
   const xpra = getXpraSession(username);
   if (xpra && xpra.nodeId === node.nodeId) {
     const heir = others[0].nodeId;
-    _stopPolling(username);
+    await _stopPolling(username);
     // The window nodes under the closing terminal are deleted with it; the
     // poller re-adds the still-open windows under the new parent.
     _xpraWindowNodes.delete(username);
