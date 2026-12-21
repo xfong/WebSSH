@@ -40,7 +40,7 @@ export default function MouseButtons({ termRef }: MouseButtonsProps) {
   }
 
   return (
-    <div style={styles.container}>
+    <div style={styles.container} className="mouse-buttons">
       {/* Top row: Left, Middle, Right */}
       <div style={styles.row}>
         <button style={styles.btn} onPointerDown={() => click(0)} title="Left Click">L</button>
@@ -58,7 +58,7 @@ export default function MouseButtons({ termRef }: MouseButtonsProps) {
 
 const styles: Record<string, React.CSSProperties> = {
   container: {
-    display: 'flex', flexDirection: 'column', gap: '0.4rem',
+    flexDirection: 'column', gap: '0.4rem',
     border: '1px solid var(--color-border)', borderRadius: '8px',
     padding: '0.5rem', background: 'var(--color-surface)',
     alignSelf: 'flex-start',

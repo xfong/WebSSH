@@ -155,9 +155,8 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
           '{tab} q w e r t y u i o p [ ] \\',
           '{lock} a s d f g h j k l ; \' {enter}',
           '{shift} z x c v b n m , . / {shift}',
-          'ctrl alt {space} alt ctrl {insert} {delete} {home} {end} {pageup} {pagedown}',
-          '{arrowup}',
-          '{arrowleft} {arrowdown} {arrowright}',
+          'ctrl alt {space} {arrowleft} {arrowup} {arrowdown} {arrowright}',
+          '{insert} {delete} {home} {end} {pageup} {pagedown}',
         ],
         shift: [
           '{esc} {f1} {f2} {f3} {f4} {f5} {f6} {f7} {f8} {f9} {f10} {f11} {f12}',
@@ -165,9 +164,8 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
           '{tab} Q W E R T Y U I O P { } |',
           '{lock} A S D F G H J K L : " {enter}',
           '{shift} Z X C V B N M < > ? {shift}',
-          'ctrl alt {space} alt ctrl {insert} {delete} {home} {end} {pageup} {pagedown}',
-          '{arrowup}',
-          '{arrowleft} {arrowdown} {arrowright}',
+          'ctrl alt {space} {arrowleft} {arrowup} {arrowdown} {arrowright}',
+          '{insert} {delete} {home} {end} {pageup} {pagedown}',
         ],
       },
 
@@ -235,7 +233,8 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
   ];
 
   return (
-    <div style={{ flex: 1 }}>
+    // minWidth: lets the keys shrink to fit a phone instead of overflowing
+    <div style={{ flex: 1, minWidth: 0 }}>
       {activeLabels.length > 0 && (
         <div style={styles.modIndicator}>
           Active: {activeLabels.join(' + ')}

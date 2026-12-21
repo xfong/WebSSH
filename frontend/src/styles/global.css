@@ -98,3 +98,19 @@ input:focus, select:focus {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
+
+/* ── On-screen keyboard ── */
+.webssh-keyboard .hg-button[data-skbtn="{space}"] { flex-grow: 5; }
+.mouse-buttons { display: flex; }
+
+/* Phones: fit the keyboard to the width; the terminal scrolls by touch */
+@media (max-width: 600px) {
+  .wide-only, .mouse-buttons { display: none; }
+  .webssh-keyboard .hg-button {
+    min-width: 0;
+    padding: 0;
+    font-size: 0.7rem;
+  }
+  .webssh-keyboard .hg-functionBtn { min-width: 1.6rem; }
+  .webssh-keyboard .hg-row .hg-button:not(:last-child) { margin-right: 3px; }
+}

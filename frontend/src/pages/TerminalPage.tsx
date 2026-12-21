@@ -10,6 +10,9 @@ import MouseButtons from '../components/keyboard/MouseButtons';
 import ThemeToggle from '../components/common/ThemeToggle';
 import AdminNotification from '../components/common/AdminNotification';
 
+/** localStorage key: whether to show the on-screen keyboard in terminals. */
+const KEYBOARD_KEY = 'terminalKeyboard';
+
 export default function TerminalPage() {
   const { nodeId } = useParams<{ nodeId: string }>();
   const { token, logout } = useAuth();
@@ -21,6 +24,7 @@ export default function TerminalPage() {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
+  const [showKeyboard, setShowKeyboard] = useState(() => localStorage.getItem(KEYBOARD_KEY) === 'on');
 
   useEffect(() => {
     if (!token || !nodeId || !termRef.current) return;
@@ -75,6 +79,13 @@ export default function TerminalPage() {
     socketRef.current?.emit('terminal_input', data);
   }
 
+  function toggleKeyboard() {
+    const next = !showKeyboard;
+    setShowKeyboard(next);
+    localStorage.setItem(KEYBOARD_KEY, next ? 'on' : 'off');
+    terminalRef.current?.focus();
+  }
+
   function handleClose() {
     if (confirm('Close this terminal session? All child windows will also be closed.')) {
       // Signal the control channel to close this node
@@ -95,6 +106,15 @@ export default function TerminalPage() {
       <div style={styles.toolbar}>
         <span style={styles.toolbarTitle}>Terminal — {nodeId?.slice(0, 8)}</span>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            className={showKeyboard ? undefined : 'ghost'}
+            onClick={toggleKeyboard}
+            aria-label="Keyboard"
+            aria-pressed={showKeyboard}
+            title={showKeyboard ? 'Hide the on-screen keyboard' : 'Show the on-screen keyboard'}
+          >
+            ⌨<span className="wide-only"> Keyboard</span>
+          </button>
           <ThemeToggle compact />
           <button className="danger" onClick={handleClose}>Close</button>
         </div>
@@ -110,15 +130,17 @@ export default function TerminalPage() {
 
       {/* Top panel: terminal */}
       <div style={styles.termPanel}>
-        <div ref={termRef} style={{ width: '100%', height: '100%' }} />
+        <div ref={termRef} style={styles.term} />
         {!connected && !error && <div style={styles.connecting}>Connecting…</div>}
       </div>
 
-      {/* Bottom panel: virtual keyboard + mouse buttons */}
-      <div style={styles.bottomPanel}>
-        <VirtualKeyboard onInput={sendToTerminal} />
-        <MouseButtons termRef={termRef} />
-      </div>
+      {/* Bottom panel: virtual keyboard + mouse buttons, off by default */}
+      {showKeyboard && (
+        <div style={styles.bottomPanel}>
+          <VirtualKeyboard onInput={sendToTerminal} />
+          <MouseButtons termRef={termRef} />
+        </div>
+      )}
     </div>
   );
 }
@@ -137,12 +159,13 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '0.5rem 1rem', fontSize: '0.9rem',
   },
   termPanel: {
-    flex: '0 0 auto',
-    minHeight: '60vh',
+    // Takes the space the toolbar and keyboard leave
+    flex: '1 0 12rem',
     position: 'relative',
-    padding: '0.5rem',
     background: '#0d0d0d',
   },
+  // Positioned, so that the terminal is sized by the panel and not the reverse
+  term: { position: 'absolute', inset: '0.5rem' },
   connecting: {
     position: 'absolute', inset: 0, display: 'flex',
     alignItems: 'center', justifyContent: 'center',

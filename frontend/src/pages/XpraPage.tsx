@@ -7,17 +7,14 @@
  *
  * A control socket monitors for admin notifications and force-close signals.
  *
- * Layout (two-panel, scrollable):
- *   Top panel  — Xpra HTML5 iframe (full GUI rendering)
- *   Bottom panel — virtual keyboard + mouse buttons
+ * The Xpra client has its own on-screen keyboard, switched on and off from
+ * the toolbar inside the iframe.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
-import VirtualKeyboard from '../components/keyboard/VirtualKeyboard';
-import MouseButtons from '../components/keyboard/MouseButtons';
 import ThemeToggle from '../components/common/ThemeToggle';
 import AdminNotification from '../components/common/AdminNotification';
 
@@ -26,7 +23,6 @@ export default function XpraPage() {
   const { token, logout } = useAuth();
   const navigate = useNavigate();
   const controlSocketRef = useRef<Socket | null>(null);
-  const xpraContainerRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
@@ -98,14 +94,6 @@ export default function XpraPage() {
     }
   }
 
-  function sendToXpra(data: string) {
-    // Forward virtual keyboard input to the Xpra iframe via postMessage
-    const iframe = xpraContainerRef.current?.querySelector('iframe');
-    if (iframe?.contentWindow) {
-      iframe.contentWindow.postMessage({ type: 'xpra_key_input', data }, '*');
-    }
-  }
-
   return (
     <div style={styles.page}>
       {/* Toolbar */}
@@ -126,8 +114,8 @@ export default function XpraPage() {
         />
       )}
 
-      {/* Top panel: Xpra HTML5 client via nginx proxy */}
-      <div style={styles.xpraPanel} ref={xpraContainerRef}>
+      {/* Xpra HTML5 client via nginx proxy */}
+      <div style={styles.xpraPanel}>
         {status === 'loading' && (
           <div style={styles.overlay}>Loading Xpra session…</div>
         )}
@@ -144,12 +132,6 @@ export default function XpraPage() {
             allow="clipboard-read; clipboard-write"
           />
         )}
-      </div>
-
-      {/* Bottom panel: virtual keyboard + mouse buttons */}
-      <div style={styles.bottomPanel}>
-        <VirtualKeyboard onInput={sendToXpra} />
-        <MouseButtons termRef={xpraContainerRef} />
       </div>
     </div>
   );
@@ -196,7 +178,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   toolbarTitle: { fontWeight: 600, fontSize: '0.9rem' },
   xpraPanel: {
-    // Takes the space the toolbar and keyboard leave, but at least 60vh
+    // Takes the space the toolbar leaves
     flex: '1 0 60vh',
     position: 'relative',
     background: '#1a1a1a',
@@ -218,14 +200,5 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
     color: '#888',
     fontSize: '1rem',
-  },
-  bottomPanel: {
-    display: 'flex',
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: '0.75rem',
-    padding: '0.75rem',
-    background: 'var(--color-surface)',
-    borderTop: '1px solid var(--color-border)',
   },
 };
