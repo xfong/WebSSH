@@ -158,14 +158,12 @@ HTTP_PORT=80
 
 # XPRA_PORT_START
 # XPRA_PORT_END
-#   The range of TCP ports reserved for Xpra X11 session streaming.
-#   Xpra runs directly on the SSH host, not in Docker, so these ports do NOT
-#   appear in `docker compose ps`. Each active user X11 session makes Xpra bind
-#   one port from this range on the host; nginx proxies it privately through the
-#   Docker bridge. The range must be large enough to accommodate the maximum
-#   number of concurrent X11 sessions across all users.
-#   Example: a range of 10000–11000 supports up to 1001 concurrent sessions.
-#   Ensure these ports are not used by other services or HTTP_PORT/HTTPS_PORT.
+#   Range of session numbers for X11 GUI sessions. Each user with a GUI
+#   session gets one number, which selects the X display (the first is :10)
+#   and appears in the browser address. No TCP port is opened: Xpra listens
+#   only on a private Unix socket in the user's home directory.
+#   The range must be large enough for the maximum number of concurrent GUI
+#   users. Example: 10000–11000 supports up to 1001.
 #   Default: 10000–11000
 XPRA_PORT_START=10000
 XPRA_PORT_END=11000

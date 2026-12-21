@@ -509,6 +509,15 @@ else
   echo "  The DISPLAY variable will be set via shell command instead."
 fi
 
+# GUI sessions are tunnelled to a private Unix socket through sshd.
+if command -v sshd &>/dev/null; then
+  SSHD_EFFECTIVE=$(sshd -T 2>/dev/null || true)
+  if grep -qiE '^(allowstreamlocalforwarding (no|remote)|disableforwarding yes)$' <<<"$SSHD_EFFECTIVE"; then
+    echo "  WARNING: sshd does not allow local Unix socket forwarding, so GUI applications will not work."
+    echo "           Set 'AllowStreamLocalForwarding local' (and not 'DisableForwarding yes') in $SSHD_CONFIG."
+  fi
+fi
+
 # ── 11. Build frontend static assets ──────────────────────────────────────────
 echo ""
 echo "Building frontend..."
