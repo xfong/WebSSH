@@ -30,6 +30,7 @@ export default function XpraPage() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
+  const [closeMsg, setCloseMsg] = useState('');
   const [nodeName, setNodeName] = useState<string>('GUI Window');
   const [xpraProxyUrl, setXpraProxyUrl] = useState<string | null>(null);
 
@@ -75,6 +76,8 @@ export default function XpraPage() {
       }
     });
 
+    ctrl.on('error', (e: { message: string }) => setCloseMsg(e.message));
+
     // Fetch node name from tree updates
     ctrl.on('tree_update', (d: { tree: unknown[] }) => {
       const name = _findNodeName(d.tree as TreeNodeLike[], nodeId);
@@ -87,9 +90,11 @@ export default function XpraPage() {
   }, [token, nodeId]);
 
   function handleClose() {
-    if (confirm('Close this GUI window? All child windows will also be closed.')) {
+    // The server closes this tab (force_close_tabs) once the window is gone.
+    // Until then keep it open: the application may ask to save first.
+    if (confirm(`Close ${nodeName}?`)) {
+      setCloseMsg('Closing… If it stays open, check whether it is asking you to save.');
       controlSocketRef.current?.emit('close_node', { nodeId });
-      setTimeout(() => window.close(), 800);
     }
   }
 
@@ -107,6 +112,7 @@ export default function XpraPage() {
       <div style={styles.toolbar}>
         <span style={styles.toolbarTitle}>{nodeName}</span>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          {closeMsg && <span role="status" style={{ fontSize: '0.85rem' }}>{closeMsg}</span>}
           <ThemeToggle compact />
           <button className="danger" onClick={handleClose}>Close</button>
         </div>

@@ -5,7 +5,8 @@
  *   - Serve the session hierarchy tree to users and admin in real-time.
  *   - Handle new_terminal: create the node, start the persistent SSH session,
  *     and start the Xpra server for the user.
- *   - Handle close_node: terminate the SSH session, stop Xpra, remove the node.
+ *   - Handle close_node: terminate the SSH session, stop Xpra, remove the node;
+ *     or, for a GUI window, ask its application to close it.
  *   - Handle admin_terminate: graceful or force-kill sessions per node or per user.
  *   - Handle disconnect (tree window close): signal all device tabs to close.
  *   - Poll Xpra for new/closed GUI windows and update the session tree in real-time.
@@ -42,6 +43,7 @@ import {
   detachXpraSession,
   getXpraSession,
   diffXpraWindows,
+  requestCloseXpraWindow,
   reassignXpraParent,
   XpraWindow,
 } from '../xpra/manager';
@@ -50,6 +52,12 @@ import { AuthPayload } from '../middleware/auth';
 // ── Xpra window poller ────────────────────────────────────────────────────────
 // Maps username → xpraWindow nodeId (keyed by wid)
 const _xpraWindowNodes = new Map<string, Map<number, string>>(); // username → (wid → nodeId)
+
+/**
+ * How long after a tree window disconnects to close the device's other tabs,
+ * unless it is back by then: it was only refreshed or briefly offline.
+ */
+const TREE_WINDOW_GRACE_MS = 10000;
 
 /** Set by registerControlNamespace; used by the window poller. */
 let _forceCloseNodes: (nodeIds: string[]) => void = () => {};
@@ -237,10 +245,12 @@ export function registerControlNamespace(
       socket.emit('tree_update', { username: auth.username, tree });
     }
 
-    // Join device room for targeted close signals
+    // Join device room for targeted close signals. The tree window gets a room
+    // of its own, so that it is never told to close with the other tabs.
     const deviceId = socket.handshake.auth?.deviceId as string | undefined;
+    const isTreeWindow = socket.handshake.auth?.treeWindow === true;
     if (deviceId) {
-      socket.join(`device:${deviceId}`);
+      socket.join(isTreeWindow ? `tree:${deviceId}` : `device:${deviceId}`);
     }
 
     // A page showing a single node (the GUI window tab) passes its nodeId so
@@ -328,6 +338,14 @@ export function registerControlNamespace(
       if (!node) return;
       if (auth.role !== 'admin' && node.username !== auth.username) return;
 
+      try {
+        if (await _requestCloseWindow(node)) return;
+      } catch (err) {
+        console.warn(`[Xpra] Could not close "${node.name}" for ${node.username}: ${(err as Error).message}`);
+        socket.emit('error', { message: `Could not close ${node.name}. Please try again.` });
+        return;
+      }
+
       // Must run BEFORE the SSH session is terminated: `xpra stop` uses the
       // user's live SSH connection.
       await _beforeTerminalCloses(ns, node);
@@ -354,12 +372,18 @@ export function registerControlNamespace(
         const node = await getNode(data.nodeId);
         if (!node) return;
 
-        await _beforeTerminalCloses(ns, node);
-        const closed = await _collectSubtree(data.nodeId);
-        await _terminateNodeAndChildren(data.nodeId, data.force);
-        await deleteNode(data.nodeId);
-        await broadcastTree(ns, targetUsername);
-        forceCloseNodes(closed);
+        const windowAsked = await _requestCloseWindow(node).catch((err) => {
+          console.warn(`[Xpra] Could not close "${node.name}" for ${node.username}: ${(err as Error).message}`);
+          return false;
+        });
+        if (!windowAsked) {
+          await _beforeTerminalCloses(ns, node);
+          const closed = await _collectSubtree(data.nodeId);
+          await _terminateNodeAndChildren(data.nodeId, data.force);
+          await deleteNode(data.nodeId);
+          await broadcastTree(ns, targetUsername);
+          forceCloseNodes(closed);
+        }
       } else {
         // Terminate ALL sessions for the user. Stop Xpra first, while the
         // user's SSH connections are still open to run `xpra stop`.
@@ -385,15 +409,20 @@ export function registerControlNamespace(
     // ── disconnect: tree window closed ──────────────────────────────────────
     // GUI tabs and a terminal tab's Close button also use this namespace, so
     // only a socket that identifies itself as the tree window counts.
-    const isTreeWindow = socket.handshake.auth?.treeWindow === true;
-    socket.on('disconnect', async () => {
+    socket.on('disconnect', (reason) => {
       if (auth.role === 'admin') return;
       if (!deviceId || !isTreeWindow) return;
-      // Broadcast force_close_tabs to this device across ALL namespaces.
-      const payload = { deviceId };
-      ns.to(`device:${deviceId}`).emit('force_close_tabs', payload);
-      terminalNs.to(`device:${deviceId}`).emit('force_close_tabs', payload);
-      // SSH sessions remain alive — they are NOT terminated on tree close
+      // The page went silent (e.g. the computer is asleep); it did not close.
+      if (reason === 'ping timeout') return;
+
+      setTimeout(() => {
+        if (ns.adapter.rooms.has(`tree:${deviceId}`)) return;
+        // Broadcast force_close_tabs to this device across ALL namespaces.
+        const payload = { deviceId };
+        ns.to(`device:${deviceId}`).emit('force_close_tabs', payload);
+        terminalNs.to(`device:${deviceId}`).emit('force_close_tabs', payload);
+        // SSH sessions remain alive — they are NOT terminated on tree close
+      }, TREE_WINDOW_GRACE_MS);
     });
   });
 }
@@ -450,6 +479,25 @@ async function _beforeTerminalCloses(
     _startPolling(ns, username, heir);
     console.log(`[Xpra] Moved GUI windows for ${username} from ${node.nodeId} to ${heir}`);
   }
+}
+
+// ── Helper: close a GUI window ────────────────────────────────────────────────
+
+/**
+ * If the node is a GUI window, asks its application to close it. The node is
+ * removed by the poller once the window is really gone, because the
+ * application may first ask the user to save.
+ * Returns false if the node is not an open window, and must be deleted instead.
+ * Throws if the request failed.
+ */
+async function _requestCloseWindow(node: SessionNode): Promise<boolean> {
+  if (node.type !== 'xpra') return false;
+  const entry = [...(_xpraWindowNodes.get(node.username) ?? [])]
+    .find(([, nodeId]) => nodeId === node.nodeId);
+  const client = getUserSSHClient(node.username);
+  if (!entry || !client) return false;
+  await requestCloseXpraWindow(node.username, entry[0], client);
+  return true;
 }
 
 // ── Helper: a node's ID plus all descendant IDs ───────────────────────────────

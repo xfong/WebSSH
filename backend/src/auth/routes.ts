@@ -135,7 +135,11 @@ export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
         for (const name of AUTHENTICATED_NAMESPACES) {
           const sockets = await io.of(name).fetchSockets();
           for (const s of sockets) {
-            if (s.data.auth?.jti === payload.jti) s.disconnect(true);
+            if (s.data.auth?.jti !== payload.jti) continue;
+            // Close the other tabs; the tree window shows the login page
+            const { deviceId, treeWindow } = s.handshake.auth;
+            if (!treeWindow) s.emit('force_close_tabs', { deviceId });
+            s.disconnect(true);
           }
         }
       } catch {

@@ -398,6 +398,29 @@ export async function listXpraWindows(
 }
 
 /**
+ * Asks a window to close, like clicking the × on its title bar: the
+ * application may prompt to save first, so it can stay open.
+ * Throws if Xpra did not answer.
+ */
+export async function requestCloseXpraWindow(
+  username: string,
+  wid: number,
+  client: SSHClient,
+): Promise<void> {
+  const session = sessions.get(username);
+  if (!session?.socketPath) throw new Error('no Xpra session');
+  // Judged by its output, as for XPRA_INFO
+  const output = await _sshExecOnClient(
+    client,
+    _sh(session.socketPath, `timeout 10 xpra control "socket://$S" close ${wid} 2>&1`),
+  );
+  // "does not exist": it has just closed by itself
+  if (!/requested window|does not exist/.test(output)) {
+    throw new Error(`xpra control failed: ${output.trim().slice(-200)}`);
+  }
+}
+
+/**
  * How long checks must keep failing before a user's windows are treated as
  * gone. A short failure is usually a busy host; a long one means that Xpra has
  * stopped. Timed rather than counted, because a check can take from under a

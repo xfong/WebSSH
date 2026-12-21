@@ -25,6 +25,7 @@ export default function SessionTreePage() {
   const [trees, setTrees] = useState<UserTree[]>([]);
   const [hostname, setHostname] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
+  const [error, setError] = useState('');
   const [newTermPassword, setNewTermPassword] = useState('');
   const [showPasswordPrompt, setShowPasswordPrompt] = useState(false);
 
@@ -65,9 +66,16 @@ export default function SessionTreePage() {
       setAdminMsg(data.message);
     });
 
-    socket.on('force_close_tabs', () => {
-      logout();
-      window.close();
+    socket.on('terminal_created', (data: { nodeId: string }) => {
+      window.open(`/terminal/${data.nodeId}`, '_blank');
+    });
+
+    socket.on('error', (e: { message: string }) => setError(e.message));
+
+    // The server only disconnects a socket when its login was signed out,
+    // here or in another tab
+    socket.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect') logout();
     });
 
     return () => { socket.disconnect(); };
@@ -78,13 +86,10 @@ export default function SessionTreePage() {
   }, []);
 
   const handlePasswordSubmit = useCallback(() => {
+    setError('');
     socketRef.current?.emit('new_terminal', { password: newTermPassword });
     setNewTermPassword('');
     setShowPasswordPrompt(false);
-
-    socketRef.current?.once('terminal_created', (data: { nodeId: string }) => {
-      window.open(`/terminal/${data.nodeId}`, '_blank');
-    });
   }, [newTermPassword]);
 
   const handleOpenNode = useCallback((nodeId: string, type: 'terminal' | 'xpra') => {
@@ -93,6 +98,7 @@ export default function SessionTreePage() {
   }, []);
 
   const handleCloseNode = useCallback((nodeId: string) => {
+    setError('');
     socketRef.current?.emit('close_node', { nodeId });
   }, []);
 
@@ -117,6 +123,8 @@ export default function SessionTreePage() {
       {adminMsg && (
         <AdminNotification message={adminMsg} onAcknowledge={() => { setAdminMsg(null); logout(); }} />
       )}
+
+      {error && <div role="alert" style={styles.error}>{error}</div>}
 
       {showPasswordPrompt && (
         <div style={styles.overlay}>
@@ -157,6 +165,7 @@ export default function SessionTreePage() {
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  error: { padding: '0.75rem 1.25rem', color: 'var(--color-danger)' },
   page: { minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--color-bg)' },
   header: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
