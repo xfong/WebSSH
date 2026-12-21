@@ -34,10 +34,12 @@ import {
   terminateAllUserSessions,
   hasSession,
   getUserSSHClient,
+  onSessionEnded,
 } from '../session/sshSessionManager';
 import {
   startXpraSession,
   stopXpraSession,
+  detachXpraSession,
   getXpraSession,
   diffXpraWindows,
   reassignXpraParent,
@@ -190,6 +192,20 @@ export function registerControlNamespace(
     }
   };
   _forceCloseNodes = forceCloseNodes;
+
+  // A terminal ended by itself: the user typed `exit`, or the SSH connection
+  // was lost. Remove it from the tree as if it had been closed there.
+  onSessionEnded(async ({ nodeId, username, client, shellExited }) => {
+    const node = await getNode(nodeId);
+    if (!node) return;
+
+    await _beforeTerminalCloses(ns, node, shellExited ? client : null);
+    const closed = await _collectSubtree(nodeId);
+    await deleteNode(nodeId);
+    await broadcastTree(ns, username);
+    // After a lost connection leave the tab open, so the user sees why
+    forceCloseNodes(shellExited ? closed : closed.filter((id) => id !== nodeId));
+  });
 
   ns.on('connection', async (socket: Socket) => {
     const auth = socket.data.auth as AuthPayload;
@@ -349,9 +365,12 @@ export function registerControlNamespace(
     });
 
     // ── disconnect: tree window closed ──────────────────────────────────────
+    // GUI tabs and a terminal tab's Close button also use this namespace, so
+    // only a socket that identifies itself as the tree window counts.
+    const isTreeWindow = socket.handshake.auth?.treeWindow === true;
     socket.on('disconnect', async () => {
       if (auth.role === 'admin') return;
-      if (!deviceId) return;
+      if (!deviceId || !isTreeWindow) return;
       // Broadcast force_close_tabs to this device across ALL namespaces.
       const payload = { deviceId };
       ns.to(`device:${deviceId}`).emit('force_close_tabs', payload);
@@ -370,8 +389,16 @@ export function registerControlNamespace(
  *   - otherwise keep Xpra running, and if GUI windows were attached under
  *     this terminal, move them to one of the remaining terminals.
  * Non-terminal nodes are ignored.
+ *
+ * @param client  SSH connection to stop Xpra through. Defaults to any live one
+ *                of the user. Pass null if the connection was lost: Xpra is
+ *                then left running for the user's next terminal.
  */
-async function _beforeTerminalCloses(ns: Namespace, node: SessionNode): Promise<void> {
+async function _beforeTerminalCloses(
+  ns: Namespace,
+  node: SessionNode,
+  client: ReturnType<typeof getUserSSHClient> | null = getUserSSHClient(node.username),
+): Promise<void> {
   if (node.type !== 'terminal' || node.parentId !== null) return;
   const username = node.username;
 
@@ -385,7 +412,11 @@ async function _beforeTerminalCloses(ns: Namespace, node: SessionNode): Promise<
 
   if (others.length === 0) {
     _stopPolling(username);
-    await stopXpraSession(username, getUserSSHClient(username)).catch(() => {});
+    if (client === null) {
+      detachXpraSession(username);
+    } else {
+      await stopXpraSession(username, client).catch(() => {});
+    }
     _xpraWindowNodes.delete(username);
     return;
   }
