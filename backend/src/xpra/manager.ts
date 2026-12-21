@@ -11,9 +11,9 @@
  *     which adds an abstract socket that every local user can connect to.
  *   - The backend tunnels browser WebSockets to that socket through the
  *     user's own SSH connection (see xpra/proxy.ts).
- *   - Each session is assigned a number from XPRA_PORT_START..END. It selects
- *     the X display and appears in the /xpra-proxy/PORT/ URL; nothing listens
- *     on a TCP port with that number.
+ *   - Each session is assigned a number from XPRA_PORT_START..END, which
+ *     appears in the /xpra-proxy/PORT/ URL; nothing listens on a TCP port with
+ *     that number. The X display is chosen on the SSH host from those free.
  *   - A background poller detects new X11 windows and creates child nodes in
  *     the session tree, broadcasting real-time tree updates to all clients.
  *   - When a terminal session is closed, the Xpra server is stopped via SSH.
@@ -35,6 +35,15 @@ const SSH_PORT = parseInt(process.env.SSH_PORT || '22', 10);
 const XPRA_PORT_START = parseInt(process.env.XPRA_PORT_START || '10000', 10);
 const XPRA_PORT_END = parseInt(process.env.XPRA_PORT_END || '11000', 10);
 
+/**
+ * First X display number to try. Kept well above 10, where sshd starts
+ * allocating displays for `ssh -X` logins.
+ */
+const FIRST_DISPLAY = 100;
+
+/** How many display numbers to try before giving up. */
+const DISPLAY_ATTEMPTS = 5;
+
 /** Redis key for the set of in-use Xpra port numbers. */
 const PORT_POOL_KEY = 'xpra:ports:used';
 
@@ -48,7 +57,7 @@ const windowsKey = (username: string) => `xpra:windows:${username}`;
 
 export interface XpraSession {
   username: string;
-  display: number;   // X display number (e.g. 10 → :10)
+  display: number;   // X display number (e.g. 100 → :100)
   port: number;      // session number used in the proxy URL (not a TCP port)
   socketPath?: string; // Unix socket Xpra listens on (absent: pre-isolation session)
   nodeId: string;    // parent terminal nodeId
@@ -86,7 +95,7 @@ export function isXpraPort(port: number): boolean {
 
 /**
  * Starts an Xpra server on the SSH host as the given user.
- * The display number is derived from the port offset.
+ * If the user already has a running server it is shared.
  * Returns the XpraSession metadata.
  */
 export async function startXpraSession(
@@ -96,70 +105,53 @@ export async function startXpraSession(
 ): Promise<XpraSession> {
   const existing = sessions.get(username);
 
-  if (existing && !unverified.has(username)) {
-    // Live session started by this backend process: share it.
-    return existing;
-  }
-
   if (existing) {
-    // Session restored from Redis after a backend restart. The daemon may or
-    // may not still be running (e.g. the host rebooted). Check, and relaunch
-    // on the same display/port if it is gone.
-    //
-    // A session without a socketPath was started by a version that exposed
-    // Xpra on a TCP port. Never reuse it: stop it and start an isolated one.
-    let alive = false;
-    if (existing.socketPath) {
-      const out = await _sshExecWithPassword(
-        username, password,
-        _sh(existing.display, 'xpra info "socket://$S" >/dev/null 2>&1 && echo WEBSSH_ALIVE'),
-      ).catch(() => '');
-      alive = out.includes('WEBSSH_ALIVE');
-    } else {
-      await _sshExecWithPassword(
-        username, password, `xpra stop :${existing.display}`,
-      ).catch(() => '');
-    }
+    // Check that the server is still running: the host may have rebooted, or
+    // it may have crashed or been killed. A session without a socketPath was
+    // started by a version that exposed Xpra on a TCP port; never reuse it.
+    const alive = !!existing.socketPath && (await _sshExecWithPassword(
+      username, password,
+      _sh(existing.socketPath, 'xpra info "socket://$S" >/dev/null 2>&1 && echo WEBSSH_ALIVE'),
+    ).catch(() => '')).includes('WEBSSH_ALIVE');
+
+    // Started by this backend process and still running: share it as it is.
+    if (alive && !unverified.has(username)) return existing;
 
     if (!alive) {
-      existing.socketPath = await _launchXpra(username, password, existing.display);
+      Object.assign(existing, await _launchXpra(username, password, existing.port));
     }
     unverified.delete(username);
 
-    // The terminal it was attached to died with the old backend process.
     // Attach to the new terminal and forget the old window list so the poller
     // re-adds every current window under the new terminal.
     existing.nodeId = terminalNodeId;
     await redis.set(sessionKey(username), JSON.stringify(existing));
     await redis.del(windowsKey(username));
     console.log(
-      `[Xpra] ${alive ? 'Reattached to' : 'Relaunched'} restored session for ${username}: ` +
+      `[Xpra] ${alive ? 'Reattached to' : 'Relaunched'} session for ${username}: ` +
       `display :${existing.display}, port ${existing.port}`,
     );
     return existing;
   }
 
   const port = await allocateXpraPort();
-  const display = port - XPRA_PORT_START + 10; // :10, :11, ...
 
-  let socketPath: string;
+  let launched: LaunchedXpra;
   try {
-    socketPath = await _launchXpra(username, password, display);
+    launched = await _launchXpra(username, password, port);
   } catch (err) {
     // Do not leak the port if Xpra failed to start.
     await releaseXpraPort(port);
     throw err;
   }
 
-  const session: XpraSession = {
-    username, display, port, socketPath, nodeId: terminalNodeId,
-  };
+  const session: XpraSession = { username, port, nodeId: terminalNodeId, ...launched };
   sessions.set(username, session);
 
   // Persist to Redis so the port survives backend restarts
   await redis.set(sessionKey(username), JSON.stringify(session));
 
-  console.log(`[Xpra] Started session for ${username}: display :${display}, port ${port}`);
+  console.log(`[Xpra] Started session for ${username}: display :${session.display}, port ${port}`);
   return session;
 }
 
@@ -178,23 +170,38 @@ export async function reassignXpraParent(username: string, terminalNodeId: strin
 }
 
 /**
- * Builds a command that runs a script with $S set to the path of the user's
- * Xpra socket. The host name is part of the path because home directories may
- * be shared between machines. Wrapped in `sh -c` so it does not depend on the
- * user's login shell; the script must not contain single quotes or '!'.
+ * Builds a command that runs a script with $S set to a socket path. Wrapped in
+ * `sh -c` so it does not depend on the user's login shell; the script must not
+ * contain single quotes or '!'.
  */
-function _sh(display: number, script: string): string {
-  return `sh -c 'S="$HOME/.xpra/webssh-$(uname -n)-${display}.sock"; ${script}'`;
+function _sh(socketPath: string, script: string): string {
+  return `sh -c 'S="${socketPath}"; ${script}'`;
+}
+
+interface LaunchedXpra {
+  display: number;
+  socketPath: string;
 }
 
 /**
- * Starts an Xpra daemon on the SSH host as the user and returns the path of
- * the Unix socket it listens on. Uses the password: this runs before the
- * user's SSH shell exists.
+ * Starts an Xpra daemon on the SSH host as the user, on the first usable X
+ * display. Uses the password: this runs before the user's SSH shell exists.
  */
-async function _launchXpra(username: string, password: string, display: number): Promise<string> {
+async function _launchXpra(
+  username: string,
+  password: string,
+  port: number,
+): Promise<LaunchedXpra> {
+  // Give each session number its own displays, so that users starting at the
+  // same time do not compete for one.
+  const rangeSize = XPRA_PORT_END - XPRA_PORT_START + 1;
+  const candidates = Array.from(
+    { length: DISPLAY_ATTEMPTS },
+    (_, i) => FIRST_DISPLAY + (port - XPRA_PORT_START) + i * rangeSize,
+  );
+
   const start = [
-    'xpra', 'start', `:${display}`,
+    'timeout 20 xpra start ":$n"',
     // The only listener. Do not add --bind-tcp or --bind=auto; see the header.
     '--bind="$S"',
     '--socket-permissions=600',
@@ -212,18 +219,47 @@ async function _launchXpra(username: string, password: string, display: number):
     '--microphone=off',
   ].join(' ');
 
-  const out = await _sshExecWithPassword(username, password, _sh(display, [
-    'umask 077; mkdir -p "$HOME/.xpra" && chmod 700 "$HOME/.xpra" || exit 1',
+  const tryDisplay = [
+    'X="/tmp/.X11-unix/X$n"',
+    'if [ -e "$X" ] || [ -e "/tmp/.X$n-lock" ]; then echo "display :$n is in use" >&2; continue; fi',
     // A socket left by a crash would look like a running server.
     'rm -f "$S"',
-    `${start} || exit 1`,
-    'i=0; until [ -S "$S" ] || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done',
-    '[ -S "$S" ] && echo "WEBSSH_SOCKET=$S"',
-  ].join('; ')));
+    start,
+    // Xpra opens its socket before the X server is up, so wait for both, and
+    // check that the display belongs to this user.
+    'i=0; while [ $i -lt 20 ]; do ' +
+      'if [ -S "$S" ] && [ -S "$X" ] && [ -O "$X" ]; then echo "WEBSSH_XPRA=$n:$S"; exit 0; fi; ' +
+      'sleep 0.5; i=$((i+1)); done',
+    'echo "Xpra did not start on display :$n" >&2',
+    'tail -n 5 "$XDG_RUNTIME_DIR/xpra/$n/server.log" >&2',
+    'pkill -u "$U" -f "xpr[a] start :$n "',
+  ].join('; ');
 
-  const m = out.match(/^WEBSSH_SOCKET=(\/.+)$/m);
-  if (!m) throw new Error(`Xpra did not start on display :${display}`);
-  return m[1];
+  // The host name is part of the path because home directories may be shared
+  // between machines.
+  const out = await _sshExecWithPassword(username, password, _sh(
+    `$HOME/.xpra/webssh-$(uname -n)-${port}.sock`,
+    [
+      'command -v xpra >/dev/null || { echo "xpra is not installed" >&2; exit 1; }',
+      'umask 077; mkdir -p "$HOME/.xpra" && chmod 700 "$HOME/.xpra" || exit 1',
+      // Without a runtime directory Xpra uses /tmp/xpra, which belongs to the
+      // first user who starts it and is not writable by anyone else.
+      '[ -n "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ] || ' +
+        '{ XDG_RUNTIME_DIR="$HOME/.xpra/run-$(uname -n)"; mkdir -p "$XDG_RUNTIME_DIR" || exit 1; export XDG_RUNTIME_DIR; }',
+      // Stop servers WebSSH started for this user earlier and lost track of.
+      // "[a]" keeps the pattern from matching this command itself.
+      'U=$(id -u)',
+      'pkill -u "$U" -f "xpr[a] start :[0-9]+ --bind(-tcp=172[.]18[.]0[.]1:|=.*/webssh-$(uname -n)-)" && sleep 2',
+      `for n in ${candidates.join(' ')}; do ${tryDisplay}; done`,
+      'exit 1',
+    ].join('; '),
+  ));
+
+  const m = out.match(/^WEBSSH_XPRA=(\d+):(\/.+)$/m);
+  if (!m) throw new Error('Xpra did not report a display');
+  // The path is placed inside shell quotes by _sh().
+  if (/['"$`\\!]/.test(m[2])) throw new Error(`Unsupported characters in path ${m[2]}`);
+  return { display: parseInt(m[1], 10), socketPath: m[2] };
 }
 
 /**
@@ -237,9 +273,9 @@ export async function stopXpraSession(username: string, client?: SSHClient): Pro
   const session = sessions.get(username);
   if (!session) return;
 
-  if (client) {
+  if (client && session.socketPath) {
     try {
-      await _sshExecOnClient(client, _sh(session.display, 'xpra stop "socket://$S"'));
+      await _sshExecOnClient(client, _sh(session.socketPath, 'xpra stop "socket://$S"'));
     } catch {
       // Ignore — session may already be gone
     }
@@ -295,13 +331,13 @@ export async function listXpraWindows(
   client: SSHClient,
 ): Promise<XpraWindow[]> {
   const session = sessions.get(username);
-  if (!session) return [];
+  if (!session?.socketPath) return [];
 
   try {
     const output = await _sshExecOnClient(
       client,
       _sh(
-        session.display,
+        session.socketPath,
         'xpra info "socket://$S" 2>/dev/null | grep -E "^windows\\.[0-9]+\\.title=" || true',
       ),
     );

@@ -249,19 +249,23 @@ export function registerControlNamespace(
       // Start Xpra server for this user BEFORE opening the SSH PTY so we know
       // the display number to set in the shell environment via DISPLAY=:N.
       let xpraEnv: Record<string, string> | undefined;
+      let notice: string | undefined;
       try {
         const xpraSession = await startXpraSession(auth.username, data.password, node.nodeId);
         xpraEnv = { DISPLAY: `:${xpraSession.display}` };
         _startPolling(ns, auth.username, node.nodeId);
       } catch (err) {
-        // Xpra failure is non-fatal — terminal still works without X11
+        // Xpra failure is non-fatal — terminal still works without X11, but
+        // tell the user why GUI applications will not open.
+        notice = 'GUI applications are not available in this terminal because Xpra could not be ' +
+          'started. The reason is in the WebSSH server log.';
         console.warn(`[Xpra] Failed to start session for ${auth.username}: ${(err as Error).message}`);
       }
 
       // Start the persistent SSH session with DISPLAY set to the Xpra virtual display.
       // The password is used here and is not stored after this handler returns.
       try {
-        await startSession(node.nodeId, auth.username, data.password, 80, 24, xpraEnv);
+        await startSession(node.nodeId, auth.username, data.password, 80, 24, xpraEnv, notice);
       } catch (err) {
         await deleteNode(node.nodeId);
         socket.emit('error', {

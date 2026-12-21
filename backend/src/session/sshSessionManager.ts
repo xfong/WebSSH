@@ -46,6 +46,7 @@ const sessions = new Map<string, ManagedSession>();
 /**
  * Opens a new SSH session for the given nodeId.
  * Throws if a session for this nodeId already exists.
+ * @param notice  Optional message shown at the top of the terminal.
  */
 export async function startSession(
   nodeId: string,
@@ -54,6 +55,7 @@ export async function startSession(
   cols: number = 80,
   rows: number = 24,
   env?: Record<string, string>,
+  notice?: string,
 ): Promise<void> {
   if (sessions.has(nodeId)) {
     throw new Error(`Session ${nodeId} already exists`);
@@ -71,6 +73,8 @@ export async function startSession(
 
   sessions.set(nodeId, managed);
   console.log(`[SSH] Session started: ${nodeId} (user: ${username})`);
+
+  if (notice) _bufferChunk(nodeId, `\x1b[33m[WebSSH] ${notice}\x1b[0m\r\n`);
 
   // If a DISPLAY value was provided, send it as the first shell command.
   // This is the most reliable way to set DISPLAY in the user's shell regardless
