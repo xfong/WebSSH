@@ -26,7 +26,11 @@ Environment=WEBSSH_PAM_SERVICE=login
 NoNewPrivileges=no
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/run/webssh
+# Creates /run/webssh at every start (/run is emptied on reboot) and makes it
+# writable. Preserved on stop because the app container has it mounted.
+RuntimeDirectory=webssh
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 PrivateTmp=true
 
 [Install]

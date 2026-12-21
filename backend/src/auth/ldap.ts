@@ -162,23 +162,22 @@ async function tryServer(host: string, dn: string, password: string): Promise<At
  * Servers are tried in the order listed in LDAP_HOST. A server that accepts
  * or rejects the credentials ends the search; a server that cannot be
  * reached is skipped and the next one is tried.
- * Returns false if the credentials were rejected or no server was reachable.
+ * Returns 'unreachable' if no server gave an answer.
  */
-export async function authenticateUser(username: string, password: string): Promise<boolean> {
+export async function authenticateUser(username: string, password: string): Promise<AttemptResult> {
   if (LDAP_HOSTS.length === 0) {
     console.error('LDAP_HOST is not configured. Cannot authenticate user.');
-    return false;
+    return 'unreachable';
   }
 
   const dn = LDAP_USER_DN_TEMPLATE.replace('{username}', escapeDnValue(username));
 
   for (const host of LDAP_HOSTS) {
     const result = await tryServer(host, dn, password);
-    if (result === 'ok') return true;
-    if (result === 'denied') return false;
+    if (result !== 'unreachable') return result;
     console.warn(`LDAP: server ${host} unreachable, trying next server.`);
   }
 
   console.error('LDAP: no configured server could be reached.');
-  return false;
+  return 'unreachable';
 }

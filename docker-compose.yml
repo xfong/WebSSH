@@ -51,7 +51,10 @@ services:
       # PAM helper Unix socket (host-side service → container)
       # The socket is created by webssh-pam-helper.service on the host.
       # If the socket does not exist, the backend falls back to direct LDAP.
-      - /run/webssh/pam.sock:/run/webssh/pam.sock
+      # Mount the directory, not the socket: Docker creates a directory in
+      # place of a missing socket, which stops the helper from starting, and a
+      # mounted socket goes stale whenever the helper restarts.
+      - /run/webssh:/run/webssh:ro
       # Secrets files: admin password hash and JWT secret are stored as plain
       # files to avoid Docker Compose $$ interpolation issues with bcrypt hashes.
       # setup.sh writes these files; the backend reads them at startup.

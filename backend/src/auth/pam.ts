@@ -64,15 +64,9 @@ export async function authenticateViaPam(
     });
 
     socket.on('error', (err) => {
-      // ENOENT or ECONNREFUSED means the helper is not running — fall back to LDAP.
-      const isUnavailable = ['ENOENT', 'ECONNREFUSED', 'EACCES'].includes(
-        (err as NodeJS.ErrnoException).code || '',
-      );
-      settle({
-        ok: false,
-        error: err.message,
-        unavailable: isUnavailable,
-      });
+      // Any socket error means the helper never answered, so it says nothing
+      // about the credentials — fall back to LDAP.
+      settle({ ok: false, error: err.message, unavailable: true });
     });
 
     socket.on('close', () => {

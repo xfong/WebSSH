@@ -33,7 +33,12 @@ if (!fs.existsSync(socketDir)) {
 }
 
 // ── Remove stale socket from a previous run ───────────────────────────────────
-if (fs.existsSync(SOCKET_PATH)) {
+// Docker may have left an empty directory here: older docker-compose.yml files
+// bind-mounted the socket itself, and Docker creates missing mount sources.
+const stale = fs.lstatSync(SOCKET_PATH, { throwIfNoEntry: false });
+if (stale?.isDirectory()) {
+  fs.rmdirSync(SOCKET_PATH);
+} else if (stale) {
   fs.unlinkSync(SOCKET_PATH);
 }
 
