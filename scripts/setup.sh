@@ -113,6 +113,68 @@ else
   echo "  Admin username:         $ADMIN_USERNAME"
 fi
 
+# ── Validate the SSH target ───────────────────────────────────────────────────
+# WebSSH normally opens terminals on the machine it is installed on. SSH_HOST is
+# used from inside the app container, where "localhost" is the container itself,
+# so names for this machine are translated to host.docker.internal.
+
+# Succeeds if $1 is an IP address or a hostname (not a URL, host:port, ...).
+is_valid_ssh_host() {
+  python3 - "$1" <<'PYEOF'
+import ipaddress, re, sys
+host = sys.argv[1]
+try:
+    ipaddress.ip_address(host)
+    sys.exit(0)
+except ValueError:
+    pass
+label = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+ok = (len(host) <= 253
+      and re.fullmatch(rf"{label}(\.{label})*", host)
+      and not re.fullmatch(r"[0-9.]+", host))   # e.g. 10.0.0.999
+sys.exit(0 if ok else 1)
+PYEOF
+}
+
+# Succeeds if $1 is an IP address assigned to this machine.
+is_own_ip() {
+  local ip
+  for ip in $(hostname -I 2>/dev/null || true); do
+    [ "$ip" = "$1" ] && return 0
+  done
+  return 1
+}
+
+if ! is_valid_ssh_host "$SSH_HOST"; then
+  echo "ERROR: SSH_HOST must be an IP address or hostname only; got '$SSH_HOST'."
+  echo "       Do not include https://, a port, or a path. Set the port with SSH_PORT."
+  exit 1
+fi
+
+# SSH_HOST_IS_LOCAL decides whether this machine's own host keys can be pinned.
+SSH_HOST_IS_LOCAL=false
+ssh_host_lc="${SSH_HOST,,}"
+own_name="$(hostname)"
+own_fqdn="$(hostname -f 2>/dev/null || true)"
+case "$ssh_host_lc" in
+  host.docker.internal)
+    SSH_HOST_IS_LOCAL=true
+    ;;
+  localhost|127.*|::1|"${own_name,,}"|"${own_fqdn,,}")
+    echo "  SSH host '$SSH_HOST' is this machine; using host.docker.internal from the container."
+    SSH_HOST="host.docker.internal"
+    SSH_HOST_IS_LOCAL=true
+    ;;
+  *)
+    if is_own_ip "$SSH_HOST"; then
+      SSH_HOST_IS_LOCAL=true
+    else
+      echo "  WARNING: '$SSH_HOST' does not appear to be this machine."
+      echo "           Terminals will open on '$SSH_HOST', and GUI applications will not work."
+    fi
+    ;;
+esac
+
 HTTPS_PORT="${HTTPS_PORT:-443}"
 HTTP_PORT="${HTTP_PORT:-80}"
 XPRA_PORT_START="${XPRA_PORT_START:-10000}"
@@ -130,6 +192,7 @@ validate_port() {
   fi
 }
 
+validate_port "SSH_PORT" "$SSH_PORT"
 validate_port "HTTPS_PORT" "$HTTPS_PORT"
 validate_port "HTTP_PORT" "$HTTP_PORT"
 validate_port "XPRA_PORT_START" "$XPRA_PORT_START"
@@ -152,14 +215,28 @@ fi
 echo ""
 
 # ── 4. Admin password: reuse existing hash or generate a new one ──────────────
-EXISTING_HASH=""
-if [ -f "$ENV_FILE" ]; then
-  # Extract the existing hash from .env, stripping any $$ escaping
-  EXISTING_HASH=$(grep '^ADMIN_PASSWORD_HASH=' "$ENV_FILE" | cut -d= -f2- | sed 's/\$\$/\$/g' || true)
-fi
+SECRETS_DIR="$REPO_ROOT/docker/secrets"
+
+# Prints a secret saved by an earlier run: from docker/secrets/, or from .env for
+# installs that predate it. Prints nothing if there is none.
+read_existing_secret() {
+  local file="$SECRETS_DIR/$1" env_key="$2" value=""
+  if [ -s "$file" ]; then
+    value=$(cat "$file")
+  elif [ -f "$ENV_FILE" ]; then
+    # Strip any $$ escaping
+    value=$(grep "^${env_key}=" "$ENV_FILE" | cut -d= -f2- | sed 's/\$\$/\$/g' || true)
+  fi
+  # CHANGE_ME is the placeholder in .env.example, not a real secret.
+  if [ "$value" != "CHANGE_ME" ]; then
+    printf '%s' "$value"
+  fi
+}
+
+EXISTING_HASH=$(read_existing_secret admin_hash ADMIN_PASSWORD_HASH)
 
 if [ -n "$EXISTING_HASH" ]; then
-  echo "An existing admin password hash was found in .env."
+  echo "An existing admin password hash was found."
   read -rp "Reset admin password? [y/N]: " RESET_PASS
   RESET_PASS="${RESET_PASS:-N}"
   if [[ "$RESET_PASS" =~ ^[Yy]$ ]]; then
@@ -202,11 +279,8 @@ JSEOF
   echo "  Admin password hash generated."
 fi
 
-# ── 5. Generate JWT secret (always regenerate on fresh setup) ─────────────────
-EXISTING_JWT=""
-if [ -f "$ENV_FILE" ]; then
-  EXISTING_JWT=$(grep '^JWT_SECRET=' "$ENV_FILE" | cut -d= -f2- | sed 's/\$\$/\$/g' || true)
-fi
+# ── 5. JWT secret: reuse the existing one or generate it on first setup ───────
+EXISTING_JWT=$(read_existing_secret jwt_secret JWT_SECRET)
 
 if [ -n "$EXISTING_JWT" ]; then
   JWT_SECRET="$EXISTING_JWT"
@@ -257,7 +331,6 @@ fi
 # 165536 on a typical Ubuntu host). A host root-owned 0600 bind-mounted file is
 # therefore unreadable inside the container. The helper below preserves 0600
 # permissions while chowning the files to that mapped root identity.
-SECRETS_DIR="$REPO_ROOT/docker/secrets"
 mkdir -p "$SECRETS_DIR"
 chmod 700 "$SECRETS_DIR"
 
@@ -342,23 +415,19 @@ export LDAP_ALLOW_PLAINTEXT="${LDAP_ALLOW_PLAINTEXT:-}"
 # Pin the SSH host key. If not configured and SSH_HOST is this machine, read
 # the fingerprints of this host's own keys. Otherwise leave it empty and the
 # backend trusts the first key it sees (see backend/src/ssh/hostKey.ts).
-if [ -z "${SSH_HOST_KEY_FINGERPRINTS:-}" ]; then
-  case "$SSH_HOST" in
-    host.docker.internal|localhost|127.0.0.1)
-      fps=""
-      for pub in /etc/ssh/ssh_host_*_key.pub; do
-        [ -f "$pub" ] || continue
-        fp=$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}')
-        [ -n "$fp" ] && fps="${fps:+$fps,}$fp"
-      done
-      SSH_HOST_KEY_FINGERPRINTS="$fps"
-      if [ -n "$fps" ]; then
-        echo "  Pinned SSH host key fingerprints from /etc/ssh: $fps"
-      else
-        echo "  WARNING: no SSH host keys found in /etc/ssh; backend will trust the first key it sees."
-      fi
-      ;;
-  esac
+if [ -z "${SSH_HOST_KEY_FINGERPRINTS:-}" ] && [ "$SSH_HOST_IS_LOCAL" = true ]; then
+  fps=""
+  for pub in /etc/ssh/ssh_host_*_key.pub; do
+    [ -f "$pub" ] || continue
+    fp=$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}')
+    [ -n "$fp" ] && fps="${fps:+$fps,}$fp"
+  done
+  SSH_HOST_KEY_FINGERPRINTS="$fps"
+  if [ -n "$fps" ]; then
+    echo "  Pinned SSH host key fingerprints from /etc/ssh: $fps"
+  else
+    echo "  WARNING: no SSH host keys found in /etc/ssh; backend will trust the first key it sees."
+  fi
 fi
 export SSH_HOST_KEY_FINGERPRINTS="${SSH_HOST_KEY_FINGERPRINTS:-}"
 export ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}"

@@ -93,12 +93,13 @@ PAM_SERVICE=login
 # ── SSH ───────────────────────────────────────────────────────────────────────
 
 # SSH_HOST
-#   Hostname or IP address of the server that SSH terminal sessions connect to.
-#   Since the backend runs inside a Docker container, use the special hostname
-#   'host.docker.internal' to connect to the Docker host machine itself
-#   (i.e. the server running the WebSSH containers).
-#   Change this only if SSH sessions should target a different machine in your
-#   cluster (e.g. a dedicated login node).
+#   IP address or hostname of the machine that terminal sessions open on.
+#   This is normally the machine WebSSH is installed on: users who browse to
+#   WebSSH on that machine get a terminal on that same machine. The default,
+#   'host.docker.internal', means exactly that, so it can be left unchanged.
+#   You may also enter this machine's own IP address or hostname.
+#   Enter only the address: no https://, port, or path.
+#   GUI applications work only when this is the machine running WebSSH.
 #   Default: host.docker.internal
 SSH_HOST=host.docker.internal
 
@@ -111,7 +112,7 @@ SSH_PORT=22
 #   Comma-separated SHA256 fingerprints of the SSH host's keys, as printed by
 #   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (e.g. SHA256:AbC...).
 #   The backend refuses to connect if the host presents any other key.
-#   Leave blank: when SSH_HOST is host.docker.internal (or localhost),
+#   Leave blank: when SSH_HOST is this machine (by any name or IP address),
 #   setup.sh reads this host's own keys. For any other host, the first key
 #   seen is remembered and later changes are refused (trust on first use).
 SSH_HOST_KEY_FINGERPRINTS=
