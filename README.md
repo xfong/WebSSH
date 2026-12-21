@@ -10,7 +10,7 @@ A browser-based SSH terminal and X11 GUI application platform for cluster access
 - **Persistent SSH sessions** that survive browser close
 - **X11 GUI streaming** via Xpra HTML5 client, each app in its own browser tab
 - **Session hierarchy tree** (Windows Explorer-style) with real-time updates
-- **Virtual QWERTY keyboard** for terminals, off by default, with sticky modifier keys (Ctrl, Alt, Shift). GUI applications use Xpra's own on-screen keyboard, which has no Esc, Ctrl, Alt, arrow or function keys
+- **Virtual QWERTY keyboard** for terminals and GUI windows, off by default, with sticky modifier keys (Ctrl, Alt, Shift)
 - **Mouse button panel** (Left, Middle, Right click; Scroll Up/Down)
 - **Dark / Light / System theme** toggle
 - **Admin control panel** — observe, gracefully terminate, or force-kill any user session

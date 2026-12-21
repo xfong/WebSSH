@@ -6,12 +6,10 @@ import '@xterm/xterm/css/xterm.css';
 import { io, Socket } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
 import VirtualKeyboard from '../components/keyboard/VirtualKeyboard';
+import KeyboardToggle, { useKeyboardToggle } from '../components/keyboard/KeyboardToggle';
 import MouseButtons from '../components/keyboard/MouseButtons';
 import ThemeToggle from '../components/common/ThemeToggle';
 import AdminNotification from '../components/common/AdminNotification';
-
-/** localStorage key: whether to show the on-screen keyboard in terminals. */
-const KEYBOARD_KEY = 'terminalKeyboard';
 
 export default function TerminalPage() {
   const { nodeId } = useParams<{ nodeId: string }>();
@@ -24,7 +22,7 @@ export default function TerminalPage() {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
-  const [showKeyboard, setShowKeyboard] = useState(() => localStorage.getItem(KEYBOARD_KEY) === 'on');
+  const [showKeyboard, toggleKeyboard] = useKeyboardToggle('terminal');
 
   useEffect(() => {
     if (!token || !nodeId || !termRef.current) return;
@@ -79,10 +77,8 @@ export default function TerminalPage() {
     socketRef.current?.emit('terminal_input', data);
   }
 
-  function toggleKeyboard() {
-    const next = !showKeyboard;
-    setShowKeyboard(next);
-    localStorage.setItem(KEYBOARD_KEY, next ? 'on' : 'off');
+  function handleToggleKeyboard() {
+    toggleKeyboard();
     terminalRef.current?.focus();
   }
 
@@ -106,15 +102,7 @@ export default function TerminalPage() {
       <div style={styles.toolbar}>
         <span style={styles.toolbarTitle}>Terminal — {nodeId?.slice(0, 8)}</span>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <button
-            className={showKeyboard ? undefined : 'ghost'}
-            onClick={toggleKeyboard}
-            aria-label="Keyboard"
-            aria-pressed={showKeyboard}
-            title={showKeyboard ? 'Hide the on-screen keyboard' : 'Show the on-screen keyboard'}
-          >
-            ⌨<span className="wide-only"> Keyboard</span>
-          </button>
+          <KeyboardToggle shown={showKeyboard} onToggle={handleToggleKeyboard} />
           <ThemeToggle compact />
           <button className="danger" onClick={handleClose}>Close</button>
         </div>

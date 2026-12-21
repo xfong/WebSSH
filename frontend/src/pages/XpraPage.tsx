@@ -7,16 +7,25 @@
  *
  * A control socket monitors for admin notifications and force-close signals.
  *
- * The Xpra client has its own on-screen keyboard, switched on and off from
- * the toolbar inside the iframe.
+ * The on-screen keyboard sends normal keyboard events to the iframe. It
+ * replaces the Xpra client's own, which has no Esc, Ctrl, Alt or arrow keys.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
+import VirtualKeyboard from '../components/keyboard/VirtualKeyboard';
+import KeyboardToggle, { useKeyboardToggle } from '../components/keyboard/KeyboardToggle';
+import { KeyPress, typeKey } from '../components/keyboard/domKeys';
 import ThemeToggle from '../components/common/ThemeToggle';
 import AdminNotification from '../components/common/AdminNotification';
+
+/**
+ * Safari, and every browser on iPads and iPhones. The Xpra client's offscreen
+ * drawing leaves application windows blank in WebKit, so it is turned off.
+ */
+const IS_WEBKIT = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent);
 
 export default function XpraPage() {
   const { nodeId } = useParams<{ nodeId: string }>();
@@ -27,6 +36,8 @@ export default function XpraPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [adminMsg, setAdminMsg] = useState<string | null>(null);
   const [closeMsg, setCloseMsg] = useState('');
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [showKeyboard, toggleKeyboard] = useKeyboardToggle('gui');
   const [nodeName, setNodeName] = useState<string>('GUI Window');
   const [xpraProxyUrl, setXpraProxyUrl] = useState<string | null>(null);
 
@@ -44,7 +55,7 @@ export default function XpraPage() {
         return r.json() as Promise<{ url: string; port: number }>;
       })
       .then(({ url }) => {
-        setXpraProxyUrl(url);
+        setXpraProxyUrl(IS_WEBKIT ? `${url}&offscreen=false` : url);
         setStatus('ready');
       })
       .catch((err) => {
@@ -94,13 +105,36 @@ export default function XpraPage() {
     }
   }
 
+  // The Xpra client cancels mouse events, and with them the browser's usual
+  // focus change. Without this, clicking the application after using a button
+  // on this page would not give it the keyboard back.
+  function handleFrameLoad() {
+    // Focus the iframe element: Firefox ignores contentWindow.focus() here
+    iframeRef.current?.contentWindow?.addEventListener(
+      'pointerdown', () => iframeRef.current?.focus(), true,
+    );
+  }
+
+  // Not on touch screens, where it could open the device's own keyboard
+  function restoreFocus() {
+    if (window.matchMedia('(pointer: fine)').matches) iframeRef.current?.focus();
+  }
+
+  function sendKey(press: KeyPress) {
+    const target = iframeRef.current?.contentWindow;
+    // The same test the Xpra client uses to decide whether to swap Ctrl and ⌘
+    if (target) typeKey(target, press, navigator.platform.includes('Mac'));
+  }
+
   return (
     <div style={styles.page}>
-      {/* Toolbar */}
-      <div style={styles.toolbar}>
+      {/* Toolbar. preventDefault: its buttons must not take the focus from the
+          application. In Firefox the Xpra client could not get it back. */}
+      <div style={styles.toolbar} onMouseDown={(e) => e.preventDefault()}>
         <span style={styles.toolbarTitle}>{nodeName}</span>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           {closeMsg && <span role="status" style={{ fontSize: '0.85rem' }}>{closeMsg}</span>}
+          <KeyboardToggle shown={showKeyboard} onToggle={toggleKeyboard} />
           <ThemeToggle compact />
           <button className="danger" onClick={handleClose}>Close</button>
         </div>
@@ -126,6 +160,8 @@ export default function XpraPage() {
         )}
         {status === 'ready' && xpraProxyUrl && (
           <iframe
+            ref={iframeRef}
+            onLoad={handleFrameLoad}
             src={xpraProxyUrl}
             style={styles.xpraFrame}
             title="Xpra GUI"
@@ -133,6 +169,13 @@ export default function XpraPage() {
           />
         )}
       </div>
+
+      {showKeyboard && (
+        // pointerup: in Safari, Shift takes the focus because it redraws the keys
+        <div style={styles.keyboardPanel} onPointerUp={() => setTimeout(restoreFocus)}>
+          <VirtualKeyboard onKey={sendKey} />
+        </div>
+      )}
     </div>
   );
 }
@@ -178,8 +221,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   toolbarTitle: { fontWeight: 600, fontSize: '0.9rem' },
   xpraPanel: {
-    // Takes the space the toolbar leaves
-    flex: '1 0 60vh',
+    // Takes the space the toolbar and keyboard leave
+    flex: '1 0 12rem',
     position: 'relative',
     background: '#1a1a1a',
   },
@@ -191,6 +234,12 @@ const styles: Record<string, React.CSSProperties> = {
     width: '100%',
     height: '100%',
     border: 'none',
+  },
+  keyboardPanel: {
+    display: 'flex',
+    padding: '0.75rem',
+    background: 'var(--color-surface)',
+    borderTop: '1px solid var(--color-border)',
   },
   overlay: {
     position: 'absolute',

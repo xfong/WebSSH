@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Keyboard from 'simple-keyboard';
 import 'simple-keyboard/build/css/index.css';
+import { KeyPress } from './domKeys';
 
 interface VirtualKeyboardProps {
-  onInput: (data: string) => void;
+  /** Receives the characters or escape sequence a terminal expects. */
+  onInput?: (data: string) => void;
+  /** Receives the key itself and the modifiers held for it. */
+  onKey?: (press: KeyPress) => void;
 }
 
 // ── Terminal escape sequences ─────────────────────────────────────────────────
@@ -48,7 +52,10 @@ const NOOP_KEYS = new Set(['{numlock}', '{scrolllock}']);
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
+export default function VirtualKeyboard({ onInput, onKey }: VirtualKeyboardProps) {
+  // The keyboard is created once, so its callback reads the props from here
+  const callbacksRef = useRef({ onInput, onKey });
+  useEffect(() => { callbacksRef.current = { onInput, onKey }; });
   const keyboardRef = useRef<Keyboard | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [heldModifiers, setHeldModifiers] = useState<Set<string>>(new Set());
@@ -114,6 +121,8 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
           seq = upper ? seq.toUpperCase() : seq.toLowerCase();
         }
 
+        const typed = seq;
+
         // Ctrl combinations: Ctrl+A = \x01 … Ctrl+Z = \x1a
         if (mods.has('ctrl') && seq.length === 1) {
           const code = seq.toUpperCase().charCodeAt(0) - 64;
@@ -130,7 +139,13 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
           seq = '\x1b' + seq;
         }
 
-        onInput(seq);
+        callbacksRef.current.onInput?.(seq);
+        callbacksRef.current.onKey?.({
+          button: KEY_MAP[lower] ? lower : typed,
+          ctrl: mods.has('ctrl'),
+          alt: mods.has('alt'),
+          shift: shiftRef.current,
+        });
 
         // Release Shift after one key press (sticky-once behaviour)
         if (shiftRef.current) {
@@ -233,8 +248,9 @@ export default function VirtualKeyboard({ onInput }: VirtualKeyboardProps) {
   ];
 
   return (
-    // minWidth: lets the keys shrink to fit a phone instead of overflowing
-    <div style={{ flex: 1, minWidth: 0 }}>
+    // minWidth: lets the keys shrink to fit a phone instead of overflowing.
+    // preventDefault: leaves the focus in the terminal or application.
+    <div style={{ flex: 1, minWidth: 0 }} onMouseDown={(e) => e.preventDefault()}>
       {activeLabels.length > 0 && (
         <div style={styles.modIndicator}>
           Active: {activeLabels.join(' + ')}

@@ -82,9 +82,9 @@ export function registerConfigRoutes(app: Express): void {
     // Return the nginx proxy URL — the browser loads this as an iframe src
     // sharing: without it each new viewer (another tab, or an admin) would
     // disconnect the previous one.
-    // keyboard: start with the client's on-screen keyboard hidden, also on
-    // phones and tablets, where it covers part of the view.
-    return res.json({ url: `${proxyPath}?sharing=true&keyboard=false`, port: node.xpraPort });
+    // keyboard, keyboard_button: the page around the iframe has a more
+    // complete on-screen keyboard than the client's own.
+    return res.json({ url: `${proxyPath}?sharing=true&keyboard=false&keyboard_button=false`, port: node.xpraPort });
   });
 
   /**
