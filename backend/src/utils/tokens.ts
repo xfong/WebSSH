@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { JWT_SECRET } from './secrets';
 import { redis } from '../session/store';
 
@@ -27,7 +27,7 @@ const revokedKey = (jti: string) => `auth:revoked:${jti}`;
 export function signLoginToken(username: string, role: 'user' | 'admin'): string {
   return jwt.sign({ username, role }, JWT_SECRET, {
     expiresIn: LOGIN_TOKEN_TTL,
-    jwtid: uuidv4(),
+    jwtid: randomUUID(),
   });
 }
 

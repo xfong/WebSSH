@@ -642,8 +642,19 @@ echo "  Frontend built. Output in frontend/dist/"
 echo ""
 echo "Building and starting Docker containers..."
 cd "$REPO_ROOT"
-docker compose build --no-cache
+# Fetch current base images: without this, Docker keeps using the copies it
+# downloaded first, and they never receive security updates.
+if ! docker compose pull --ignore-buildable; then
+  echo "  WARNING: could not download newer nginx and redis images; using the existing ones."
+fi
+if ! docker compose build --pull --no-cache; then
+  echo "  WARNING: the build failed with the newest Node.js image; trying again with the existing one."
+  docker compose build --no-cache
+fi
 docker compose up -d
+# nginx looks up the app container's address only when it starts, and the
+# address can change when the app container is replaced.
+docker compose restart nginx
 
 echo ""
 echo "========================================"

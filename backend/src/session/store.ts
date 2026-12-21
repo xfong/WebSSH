@@ -1,5 +1,5 @@
 import Redis from 'ioredis';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 
 export type NodeType = 'terminal' | 'xpra';
 
@@ -32,7 +32,7 @@ export async function createNode(
   name: string,
   xpraPort?: number,
 ): Promise<SessionNode> {
-  const nodeId = uuidv4();
+  const nodeId = randomUUID();
   const node: SessionNode = {
     nodeId,
     parentId,
