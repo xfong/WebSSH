@@ -16,7 +16,7 @@
 
 import { Socket } from 'socket.io';
 import { openSSHSession, resizeSSHSession, closeSSHSession, SSHSession } from '../ssh/manager';
-import { redis } from './store';
+import { deleteAllNodes, redis } from './store';
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -285,6 +285,18 @@ export function getUserSSHClient(
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
+
+/**
+ * Removes the terminals of the previous backend process from the session tree,
+ * with their saved output. Called once at startup from index.ts. Users' Xpra
+ * servers keep running and re-attach to the next terminal they open.
+ */
+export async function removeDeadTerminals(): Promise<void> {
+  const nodeIds = await deleteAllNodes();
+  if (nodeIds.length === 0) return;
+  await redis.del(...nodeIds.map(bufferKey));
+  console.log(`[SSH] Removed ${nodeIds.length} tree entries left by the previous run`);
+}
 
 /** Appends a chunk to the Redis buffer and trims to BUFFER_MAX_CHUNKS. */
 function _bufferChunk(nodeId: string, chunk: string): void {

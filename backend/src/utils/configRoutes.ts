@@ -80,7 +80,9 @@ export function registerConfigRoutes(app: Express): void {
     });
 
     // Return the nginx proxy URL — the browser loads this as an iframe src
-    return res.json({ url: proxyPath, port: node.xpraPort });
+    // sharing: without it each new viewer (another tab, or an admin) would
+    // disconnect the previous one.
+    return res.json({ url: `${proxyPath}?sharing=true`, port: node.xpraPort });
   });
 
   /**

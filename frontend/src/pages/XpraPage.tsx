@@ -133,7 +133,7 @@ export default function XpraPage() {
         {status === 'ready' && xpraProxyUrl && (
           <iframe
             src={xpraProxyUrl}
-            style={{ width: '100%', height: '100%', border: 'none' }}
+            style={styles.xpraFrame}
             title="Xpra GUI"
             allow="clipboard-read; clipboard-write"
           />
@@ -190,10 +190,19 @@ const styles: Record<string, React.CSSProperties> = {
   },
   toolbarTitle: { fontWeight: 600, fontSize: '0.9rem' },
   xpraPanel: {
-    flex: '0 0 auto',
-    minHeight: '60vh',
+    // Takes the space the toolbar and keyboard leave, but at least 60vh
+    flex: '1 0 60vh',
     position: 'relative',
     background: '#1a1a1a',
+  },
+  // Positioned, because a percentage height has no effect in a panel whose
+  // own height is not fixed: the iframe would fall back to 150px.
+  xpraFrame: {
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    border: 'none',
   },
   overlay: {
     position: 'absolute',

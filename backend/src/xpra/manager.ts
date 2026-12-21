@@ -109,10 +109,8 @@ export async function startXpraSession(
     // Check that the server is still running: the host may have rebooted, or
     // it may have crashed or been killed. A session without a socketPath was
     // started by a version that exposed Xpra on a TCP port; never reuse it.
-    const alive = !!existing.socketPath && (await _sshExecWithPassword(
-      username, password,
-      _sh(existing.socketPath, 'xpra info "socket://$S" >/dev/null 2>&1 && echo WEBSSH_ALIVE'),
-    ).catch(() => '')).includes('WEBSSH_ALIVE');
+    const alive = !!existing.socketPath &&
+      await _isXpraRunning(username, password, existing.socketPath);
 
     // Started by this backend process and still running: share it as it is.
     if (alive && !unverified.has(username)) return existing;
@@ -156,6 +154,31 @@ export async function startXpraSession(
 }
 
 /**
+ * Checks whether the Xpra server on a socket is running. A wrong "no" is
+ * costly: the server is then replaced, which ends the user's GUI applications.
+ * So it must fail to answer several times, and if the check itself cannot be
+ * made (e.g. SSH fails) this throws.
+ */
+async function _isXpraRunning(
+  username: string,
+  password: string,
+  socketPath: string,
+): Promise<boolean> {
+  const out = await _sshExecWithPassword(username, password, _sh(socketPath, [
+    // The kernel lists every open Unix socket here. If ours is missing, only
+    // its file is left and there is nothing to wait for.
+    'if [ -r /proc/net/unix ]; then grep -qF "$S" /proc/net/unix || { echo WEBSSH_STOPPED; exit 0; }; fi',
+    'for t in 1 2 3; do ' +
+      `${XPRA_INFO}; if echo "$I" | grep -q "^version="; then echo WEBSSH_RUNNING; exit 0; fi; ` +
+      'sleep 1; done',
+    'echo WEBSSH_STOPPED',
+  ].join('; ')));
+  if (/^WEBSSH_RUNNING$/m.test(out)) return true;
+  if (/^WEBSSH_STOPPED$/m.test(out)) return false;
+  throw new Error('Could not check whether Xpra is running');
+}
+
+/**
  * Re-attaches a user's Xpra session to another terminal node, e.g. when the
  * terminal it hung under is closed while the user has other terminals.
  * Clears the known window list so the poller re-adds every current window
@@ -177,6 +200,13 @@ export async function reassignXpraParent(username: string, terminalNodeId: strin
 function _sh(socketPath: string, script: string): string {
   return `sh -c 'S="${socketPath}"; ${script}'`;
 }
+
+/**
+ * Script for _sh() that stores the output of `xpra info` in $I. Judge it by
+ * the output ("version=" is always present), not the exit status: the command
+ * can crash while exiting, after printing a complete answer.
+ */
+const XPRA_INFO = 'I=$(timeout 10 xpra info "socket://$S" 2>/dev/null)';
 
 interface LaunchedXpra {
   display: number;
@@ -210,6 +240,8 @@ async function _launchXpra(
     '--http-scripts=off',
     '--daemon=yes',
     '--exit-with-children=no',
+    // Several tabs, and an admin, may view the session at the same time.
+    '--sharing=yes',
     '--start-via-proxy=no',
     '--mdns=no',
     '--notifications=no',
@@ -287,6 +319,7 @@ export async function stopXpraSession(username: string, client?: SSHClient): Pro
 
   sessions.delete(username);
   unverified.delete(username);
+  failingSince.delete(username);
   await redis.del(sessionKey(username));
   await redis.del(windowsKey(username));
   await releaseXpraPort(session.port);
@@ -332,23 +365,24 @@ export interface XpraWindow {
 
 /**
  * Lists the current windows in a user's Xpra session via SSH.
- * Returns an empty array if the session is not running or the command fails.
+ * Returns null if Xpra did not answer, which says nothing about its windows.
  */
 export async function listXpraWindows(
   username: string,
   client: SSHClient,
-): Promise<XpraWindow[]> {
+): Promise<XpraWindow[] | null> {
   const session = sessions.get(username);
-  if (!session?.socketPath) return [];
+  if (!session?.socketPath) return null;
 
   try {
     const output = await _sshExecOnClient(
       client,
       _sh(
         session.socketPath,
-        'xpra info "socket://$S" 2>/dev/null | grep -E "^windows\\.[0-9]+\\.title=" || true',
+        `${XPRA_INFO}; echo "$I" | grep -E "^(version|windows\\.[0-9]+\\.title)="`,
       ),
     );
+    if (!/^version=/m.test(output)) return null;
     // Parse lines like: windows.4194314.title=xclock
     const windows: XpraWindow[] = [];
     for (const line of output.split('\n')) {
@@ -359,9 +393,20 @@ export async function listXpraWindows(
     }
     return windows;
   } catch {
-    return [];
+    return null;
   }
 }
+
+/**
+ * How long checks must keep failing before a user's windows are treated as
+ * gone. A short failure is usually a busy host; a long one means that Xpra has
+ * stopped. Timed rather than counted, because a check can take from under a
+ * second to 10 seconds to fail.
+ */
+const GONE_AFTER_MS = 20000;
+
+/** When checks started failing (Unix ms), by username. */
+const failingSince = new Map<string, number>();
 
 /**
  * Compares the current window list against the previously known list stored
@@ -371,7 +416,19 @@ export async function diffXpraWindows(
   username: string,
   client: SSHClient,
 ): Promise<{ added: XpraWindow[]; removed: XpraWindow[] }> {
-  const current = await listXpraWindows(username, client);
+  let current = await listXpraWindows(username, client);
+  if (current === null) {
+    const since = failingSince.get(username);
+    if (since === undefined) {
+      failingSince.set(username, Date.now());
+      console.warn(`[Xpra] No answer from Xpra for ${username}`);
+      return { added: [], removed: [] };
+    }
+    if (Date.now() - since < GONE_AFTER_MS) return { added: [], removed: [] };
+    current = [];
+  } else {
+    failingSince.delete(username);
+  }
   const currentMap = new Map(current.map((w) => [w.wid, w]));
 
   const rawPrev = await redis.get(windowsKey(username));
