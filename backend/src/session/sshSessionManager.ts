@@ -41,6 +41,23 @@ interface ManagedSession {
 /** Singleton in-memory map: nodeId → ManagedSession */
 const sessions = new Map<string, ManagedSession>();
 
+/** A terminal that ended by itself rather than through terminateSession(). */
+export interface EndedSession {
+  nodeId: string;
+  username: string;
+  /** The terminal's SSH connection, still usable unless it was lost. */
+  client: SSHSession['client'];
+  /** True if the shell exited (e.g. `exit`); false if the connection was lost. */
+  shellExited: boolean;
+}
+
+let _onSessionEnded: (ended: EndedSession) => Promise<void> = async () => {};
+
+/** Registers the handler run when a terminal ends by itself. */
+export function onSessionEnded(handler: (ended: EndedSession) => Promise<void>): void {
+  _onSessionEnded = handler;
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -103,10 +120,17 @@ export async function startSession(
     _broadcastToSockets(managed, chunk);
   });
 
+  // ssh2 emits 'exit' only if the shell ended, not if the connection was lost
+  let shellExited = false;
+  sshSession.stream.on('exit', () => { shellExited = true; });
+
   // When the SSH stream closes (e.g. user typed 'exit'), clean up
   sshSession.stream.on('close', () => {
-    console.log(`[SSH] Stream closed naturally: ${nodeId}`);
-    const msg = '\r\n[Session closed]\r\n';
+    // Closed by terminateSession(), which does its own cleanup
+    if (sessions.get(nodeId) !== managed) return;
+
+    console.log(`[SSH] ${shellExited ? 'Shell exited' : 'Connection lost'}: ${nodeId}`);
+    const msg = shellExited ? '\r\n[Session closed]\r\n' : '\r\n[Connection lost]\r\n';
     _bufferChunk(nodeId, msg);
     _broadcastToSockets(managed, msg);
     // Detach all sockets gracefully before removing the session
@@ -116,6 +140,11 @@ export async function startSession(
     }
     sessions.delete(nodeId);
     _clearBuffer(nodeId);
+
+    _onSessionEnded({ nodeId, username, client: sshSession.client, shellExited })
+      .catch((err) => console.error(`[SSH] Cleanup failed for ${nodeId}: ${(err as Error).message}`))
+      // Closing the shell does not close the SSH connection it ran on
+      .finally(() => sshSession.client.end());
   });
 }
 

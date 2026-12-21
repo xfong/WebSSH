@@ -67,8 +67,8 @@ export interface XpraSession {
 const sessions = new Map<string, XpraSession>();
 
 /**
- * Usernames whose session was loaded from Redis at startup and has not yet
- * been confirmed to still be running on the SSH host.
+ * Usernames whose session is not attached to a terminal: loaded from Redis at
+ * startup, or left behind when the last terminal lost its connection.
  */
 const unverified = new Set<string>();
 
@@ -291,6 +291,14 @@ export async function stopXpraSession(username: string, client?: SSHClient): Pro
   await redis.del(windowsKey(username));
   await releaseXpraPort(session.port);
   console.log(`[Xpra] Stopped session for ${username}`);
+}
+
+/**
+ * Marks a user's Xpra session as no longer attached to a terminal, without
+ * stopping it. The next terminal the user opens checks and re-attaches it.
+ */
+export function detachXpraSession(username: string): void {
+  if (sessions.has(username)) unverified.add(username);
 }
 
 /**

@@ -39,7 +39,8 @@ export default function SessionTreePage() {
 
     const socket = io('/ws/control', {
       transports: ['websocket', 'polling'],
-      auth: { token, deviceId },
+      // treeWindow: closing this page closes this device's other tabs
+      auth: { token, deviceId, treeWindow: true },
     });
     socketRef.current = socket;
 
