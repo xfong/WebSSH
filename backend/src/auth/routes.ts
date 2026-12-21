@@ -67,6 +67,11 @@ export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
     if (!pamResult.unavailable) {
       // PAM helper is running but returned a definitive auth failure.
       // Do not fall through to LDAP — the credentials are wrong.
+      // Log anything other than a plain rejection (locked account, PAM
+      // misconfiguration, ...), which the user cannot tell from the response.
+      if (pamResult.error && pamResult.error !== 'Authentication failed') {
+        console.warn(`PAM rejected user "${username}": ${pamResult.error}`);
+      }
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -93,10 +98,18 @@ export function registerAuthRoutes(app: Express, io: SocketIOServer): void {
     console.warn(
       `PAM helper unavailable (${pamResult.error}). Falling back to direct LDAP for user "${username}".`,
     );
-    const ldapOk = await authenticateViaLdap(username, password);
-    if (ldapOk) {
+    const ldapResult = await authenticateViaLdap(username, password);
+    if (ldapResult === 'ok') {
       const token = signLoginToken(username, 'user');
       return res.json({ token, role: 'user', username });
+    }
+    if (ldapResult === 'unreachable') {
+      // Nothing checked the password, so do not say that it is wrong.
+      return res.status(503).json({
+        error:
+          'Authentication service unavailable. Your password could not be checked. ' +
+          'Please contact the system administrator.',
+      });
     }
 
     return res.status(401).json({ error: 'Invalid credentials' });

@@ -444,7 +444,6 @@ echo "  PAM helper installed to $PAM_HELPER_DEST."
 # the container's remapped GID does not match the host 'webssh' group GID,
 # so the directory must be world-traversable for the container to reach the socket.
 mkdir -p "$PAM_SOCKET_DIR"
-chown root:webssh "$PAM_SOCKET_DIR"
 chmod 755 "$PAM_SOCKET_DIR"
 
 # Write the systemd service unit, substituting the PAM service name and GID.
@@ -469,7 +468,11 @@ Environment=WEBSSH_SOCKET_GID=$WEBSSH_GID
 NoNewPrivileges=no
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=$PAM_SOCKET_DIR
+# Creates /run/webssh at every start (/run is emptied on reboot) and makes it
+# writable. Preserved on stop because the app container has it mounted.
+RuntimeDirectory=webssh
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 PrivateTmp=true
 
 [Install]
@@ -478,8 +481,31 @@ SVCEOF
 
 systemctl daemon-reload
 systemctl enable webssh-pam-helper
-systemctl restart webssh-pam-helper
-echo "  webssh-pam-helper service enabled and started."
+systemctl stop webssh-pam-helper
+# Clear anything left at the socket path (see pam-helper/index.js), so that the
+# check below only succeeds once the new helper is listening.
+if [ -d "$PAM_SOCKET_DIR/pam.sock" ]; then
+  rmdir "$PAM_SOCKET_DIR/pam.sock"
+else
+  rm -f "$PAM_SOCKET_DIR/pam.sock"
+fi
+systemctl start webssh-pam-helper
+
+# Wait for the socket. Without it nobody can log in, so do not continue.
+PAM_READY=false
+for _ in $(seq 1 20); do
+  if [ -S "$PAM_SOCKET_DIR/pam.sock" ] && systemctl is-active --quiet webssh-pam-helper; then
+    PAM_READY=true
+    break
+  fi
+  sleep 0.5
+done
+if [ "$PAM_READY" != true ]; then
+  echo "ERROR: webssh-pam-helper did not start, so users would not be able to log in. Its last log lines:"
+  journalctl -u webssh-pam-helper -n 15 --no-pager || true
+  exit 1
+fi
+echo "  webssh-pam-helper service enabled and running."
 
 
 # ── 10. Configure sshd to accept DISPLAY environment variable ────────────────
