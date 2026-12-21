@@ -16,6 +16,9 @@ RestartSec=5s
 
 # Socket and service configuration (overridable via environment or drop-ins).
 Environment=WEBSSH_PAM_SOCKET=/run/webssh/pam.sock
+# Passwords checked at once (Node's default is 4). PAM pauses for seconds after
+# a wrong one, so a burst of guesses would otherwise hold up everybody's login.
+Environment=UV_THREADPOOL_SIZE=64
 Environment=WEBSSH_PAM_SERVICE=login
 # Set WEBSSH_SOCKET_GID to the numeric GID of the group that should be able
 # to connect to the socket (e.g. the GID of the 'webssh' group).

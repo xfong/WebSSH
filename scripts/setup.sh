@@ -198,6 +198,16 @@ validate_port "HTTP_PORT" "$HTTP_PORT"
 validate_port "XPRA_PORT_START" "$XPRA_PORT_START"
 validate_port "XPRA_PORT_END" "$XPRA_PORT_END"
 
+LOGIN_MAX_FAILURES="${LOGIN_MAX_FAILURES:-5}"
+LOGIN_MAX_WAIT_MINUTES="${LOGIN_MAX_WAIT_MINUTES:-15}"
+LOGIN_ADDRESS_MAX_FAILURES="${LOGIN_ADDRESS_MAX_FAILURES:-30}"
+for name in LOGIN_MAX_FAILURES LOGIN_MAX_WAIT_MINUTES LOGIN_ADDRESS_MAX_FAILURES; do
+  if ! [[ "${!name}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "ERROR: $name must be a whole number from 1 to 9999; got '${!name}'."
+    exit 1
+  fi
+done
+
 if [ "$HTTPS_PORT" -eq "$HTTP_PORT" ]; then
   echo "ERROR: HTTPS_PORT and HTTP_PORT must be different because both are published by nginx."
   exit 1
@@ -432,6 +442,7 @@ fi
 export SSH_HOST_KEY_FINGERPRINTS="${SSH_HOST_KEY_FINGERPRINTS:-}"
 export ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}"
 export HTTPS_PORT HTTP_PORT XPRA_PORT_START XPRA_PORT_END
+export LOGIN_MAX_FAILURES LOGIN_MAX_WAIT_MINUTES LOGIN_ADDRESS_MAX_FAILURES
 # WEBSSH_GID is written to .env so docker-compose.yml can use it in group_add
 # to grant the app container access to the PAM helper Unix socket.
 # It is set after the webssh group is created in step 9; pre-populate with
@@ -463,6 +474,9 @@ lines = [
     "REDIS_PORT=6379",
     "XPRA_PORT_START=" + os.environ["XPRA_PORT_START"],
     "XPRA_PORT_END=" + os.environ["XPRA_PORT_END"],
+    "LOGIN_MAX_FAILURES=" + os.environ["LOGIN_MAX_FAILURES"],
+    "LOGIN_MAX_WAIT_MINUTES=" + os.environ["LOGIN_MAX_WAIT_MINUTES"],
+    "LOGIN_ADDRESS_MAX_FAILURES=" + os.environ["LOGIN_ADDRESS_MAX_FAILURES"],
     "TLS_CERT_FILE=server.crt",
     "TLS_KEY_FILE=server.key",
     "NODE_ENV=production",
@@ -532,6 +546,9 @@ ExecStart=/usr/bin/node $PAM_HELPER_DEST/index.js
 Restart=on-failure
 RestartSec=5s
 Environment=WEBSSH_PAM_SOCKET=$PAM_SOCKET_DIR/pam.sock
+# Passwords checked at once (Node's default is 4). PAM pauses for seconds after
+# a wrong one, so a burst of guesses would otherwise hold up everybody's login.
+Environment=UV_THREADPOOL_SIZE=64
 Environment=WEBSSH_PAM_SERVICE=$PAM_SERVICE_NAME
 Environment=WEBSSH_SOCKET_GID=$WEBSSH_GID
 NoNewPrivileges=no

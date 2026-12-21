@@ -168,3 +168,20 @@ HTTP_PORT=80
 #   Default: 10000–11000
 XPRA_PORT_START=10000
 XPRA_PORT_END=11000
+
+# LOGIN_MAX_FAILURES
+#   Failed logins allowed for one account from one address. After that, each
+#   further attempt must wait: 30 seconds, then twice as long each time.
+#   Default: 5
+LOGIN_MAX_FAILURES=5
+
+# LOGIN_MAX_WAIT_MINUTES
+#   The longest that wait can become.
+#   Default: 15
+LOGIN_MAX_WAIT_MINUTES=15
+
+# LOGIN_ADDRESS_MAX_FAILURES
+#   Failed logins allowed from one address in 15 minutes, for all accounts
+#   together. Raise it if many people reach WebSSH through one shared address.
+#   Default: 30
+LOGIN_ADDRESS_MAX_FAILURES=30

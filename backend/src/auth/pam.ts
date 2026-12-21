@@ -21,17 +21,18 @@ const PAM_TIMEOUT_MS  = parseInt(process.env.PAM_TIMEOUT_MS || '5000', 10);
  *   { ok: true }                           — authentication succeeded
  *   { ok: false, error: string }           — authentication failed (wrong credentials)
  *   { ok: false, error: string, unavailable: true } — helper unreachable; caller should fall back to LDAP
+ *     (with timedOut: true if it was reached but did not answer in time)
  */
 export async function authenticateViaPam(
   username: string,
   password: string,
-): Promise<{ ok: boolean; error?: string; unavailable?: boolean }> {
+): Promise<{ ok: boolean; error?: string; unavailable?: boolean; timedOut?: boolean }> {
   return new Promise((resolve) => {
     const socket = net.createConnection(PAM_SOCKET_PATH);
     let settled = false;
     let responseBuffer = '';
 
-    const settle = (result: { ok: boolean; error?: string; unavailable?: boolean }) => {
+    const settle = (result: { ok: boolean; error?: string; unavailable?: boolean; timedOut?: boolean }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -41,7 +42,7 @@ export async function authenticateViaPam(
 
     // Timeout — treat as unavailable so the caller falls back to LDAP.
     const timer = setTimeout(() => {
-      settle({ ok: false, error: 'PAM helper timed out', unavailable: true });
+      settle({ ok: false, error: 'PAM helper timed out', unavailable: true, timedOut: true });
     }, PAM_TIMEOUT_MS);
 
     socket.on('connect', () => {
