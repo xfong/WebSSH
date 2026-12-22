@@ -25,7 +25,7 @@
  */
 
 import { Client as SSHClient } from 'ssh2';
-import { redis } from '../session/store';
+import { redis, clearWindowMeta } from '../session/store';
 import { makeHostVerifier } from '../ssh/hostKey';
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -222,6 +222,10 @@ async function _launchXpra(
   password: string,
   port: number,
 ): Promise<LaunchedXpra> {
+  // A new server hands out window IDs afresh, so names saved under the IDs of
+  // an earlier server must not be reused.
+  await clearWindowMeta(username);
+
   // Give each session number its own displays, so that users starting at the
   // same time do not compete for one.
   const rangeSize = XPRA_PORT_END - XPRA_PORT_START + 1;
@@ -322,6 +326,7 @@ export async function stopXpraSession(username: string, client?: SSHClient): Pro
   failingSince.delete(username);
   await redis.del(sessionKey(username));
   await redis.del(windowsKey(username));
+  await clearWindowMeta(username);
   await releaseXpraPort(session.port);
   console.log(`[Xpra] Stopped session for ${username}`);
 }

@@ -7,6 +7,7 @@ import AdminNotification from '../components/common/AdminNotification';
 
 export interface TreeNode {
   nodeId: string;
+  seq?: number;   // short number shown before the name ("3: xclock")
   name: string;
   type: 'terminal' | 'xpra';
   parentId: string | null;

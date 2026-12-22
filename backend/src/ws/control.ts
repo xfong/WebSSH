@@ -28,6 +28,14 @@ import {
   getNode,
   getChildNodes,
   SessionNode,
+  cleanName,
+  nameFromTitle,
+  nodeLabel,
+  nextSeq,
+  getWindowMeta,
+  setWindowMeta,
+  deleteWindowMeta,
+  NAME_MAX_LENGTH,
 } from '../session/store';
 import {
   startSession,
@@ -104,22 +112,31 @@ async function _pollXpraWindows(
 
     // Create nodes for newly appeared windows
     for (const win of added) {
-      const name = await _uniqueWindowName(username, win.title);
+      // A window seen before (e.g. before a backend restart, or under another
+      // terminal) keeps its number and name; a new one gets the next number
+      // and its title as its name.
+      let meta = await getWindowMeta(username, win.wid);
+      if (!meta) {
+        meta = { seq: await nextSeq(username), name: nameFromTitle(win.title) };
+        await setWindowMeta(username, win.wid, meta);
+      }
       // Attach under the session's current parent terminal (it can change
       // when that terminal closes; see _beforeTerminalCloses).
       const node = await createNode(
-        username, 'xpra', xpraSession.nodeId || terminalNodeId, name, xpraSession.port,
+        username, 'xpra', xpraSession.nodeId || terminalNodeId, meta.name,
+        { seq: meta.seq, xpraPort: xpraSession.port, wid: win.wid },
       );
       if (!_xpraWindowNodes.has(username)) {
         _xpraWindowNodes.set(username, new Map());
       }
       _xpraWindowNodes.get(username)!.set(win.wid, node.nodeId);
-      console.log(`[Xpra] New window for ${username}: "${win.title}" → node ${node.nodeId}`);
+      console.log(`[Xpra] New window for ${username}: "${win.title}" as "${nodeLabel(node)}" → node ${node.nodeId}`);
       changed = true;
     }
 
     // Remove nodes for windows that have closed
     for (const win of removed) {
+      await deleteWindowMeta(username, win.wid);
       const widMap = _xpraWindowNodes.get(username);
       if (!widMap) continue;
       const nodeId = widMap.get(win.wid);
@@ -139,21 +156,6 @@ async function _pollXpraWindows(
     // Polling errors are non-fatal — log and continue
     console.warn(`[Xpra] Poll error for ${username}: ${(err as Error).message}`);
   }
-}
-
-/**
- * Generates a display name for a new Xpra window: the title itself if no
- * other window of the user uses it, otherwise "title (N)" with the lowest
- * N >= 2 not already taken. Only windows with the same title are counted.
- */
-async function _uniqueWindowName(username: string, title: string): Promise<string> {
-  const taken = new Set(
-    (await getUserNodes(username)).filter((n) => n.type === 'xpra').map((n) => n.name),
-  );
-  if (!taken.has(title)) return title;
-  let n = 2;
-  while (taken.has(`${title} (${n})`)) n++;
-  return `${title} (${n})`;
 }
 
 // ── Per-user Xpra poll intervals ──────────────────────────────────────────────
@@ -282,13 +284,10 @@ export function registerControlNamespace(
         return;
       }
 
-      // Generate a unique terminal name
-      const existing = await getUserNodes(auth.username);
-      const terminalCount = existing.filter((n) => n.type === 'terminal').length;
-      const name = `Terminal ${terminalCount + 1}`;
-
-      // Create the node in the session store
-      const node = await createNode(auth.username, 'terminal', null, name);
+      // Create the node in the session store: "<number>: Terminal"
+      const node = await createNode(
+        auth.username, 'terminal', null, 'Terminal', { seq: await nextSeq(auth.username) },
+      );
 
       // Start Xpra server for this user BEFORE opening the SSH PTY so we know
       // the display number to set in the shell environment via DISPLAY=:N.
@@ -319,16 +318,23 @@ export function registerControlNamespace(
       }
 
       await broadcastTree(ns, auth.username);
-      socket.emit('terminal_created', { nodeId: node.nodeId, name: node.name });
+      socket.emit('terminal_created', { nodeId: node.nodeId, name: nodeLabel(node) });
     });
 
     // ── rename_node ─────────────────────────────────────────────────────────
-    socket.on('rename_node', async (data: { nodeId: string; newName: string }) => {
+    socket.on('rename_node', async (data: { nodeId: string; newName: unknown }) => {
+      if (typeof data?.nodeId !== 'string') return;
       const node = await getNode(data.nodeId);
       if (!node) return;
       if (auth.role !== 'admin' && node.username !== auth.username) return;
 
-      await renameNode(data.nodeId, data.newName);
+      const name = cleanName(data.newName);
+      if (name === null) {
+        socket.emit('error', { message: `A name must be 1 to ${NAME_MAX_LENGTH} characters long.` });
+        await broadcastTree(ns, node.username); // put the old name back on screen
+        return;
+      }
+      await renameNode(data.nodeId, name);
       await broadcastTree(ns, node.username);
     });
 
@@ -341,8 +347,8 @@ export function registerControlNamespace(
       try {
         if (await _requestCloseWindow(node)) return;
       } catch (err) {
-        console.warn(`[Xpra] Could not close "${node.name}" for ${node.username}: ${(err as Error).message}`);
-        socket.emit('error', { message: `Could not close ${node.name}. Please try again.` });
+        console.warn(`[Xpra] Could not close "${nodeLabel(node)}" for ${node.username}: ${(err as Error).message}`);
+        socket.emit('error', { message: `Could not close ${nodeLabel(node)}. Please try again.` });
         return;
       }
 
@@ -373,7 +379,7 @@ export function registerControlNamespace(
         if (!node) return;
 
         const windowAsked = await _requestCloseWindow(node).catch((err) => {
-          console.warn(`[Xpra] Could not close "${node.name}" for ${node.username}: ${(err as Error).message}`);
+          console.warn(`[Xpra] Could not close "${nodeLabel(node)}" for ${node.username}: ${(err as Error).message}`);
           return false;
         });
         if (!windowAsked) {

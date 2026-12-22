@@ -20,6 +20,7 @@ import KeyboardToggle, { useKeyboardToggle } from '../components/keyboard/Keyboa
 import { KeyPress, typeKey } from '../components/keyboard/domKeys';
 import ThemeToggle from '../components/common/ThemeToggle';
 import AdminNotification from '../components/common/AdminNotification';
+import { nodeLabel } from '../components/tree/TreeView';
 
 /**
  * Safari, and every browser on iPads and iPhones. The Xpra client's offscreen
@@ -184,13 +185,14 @@ export default function XpraPage() {
 
 interface TreeNodeLike {
   nodeId: string;
+  seq?: number;
   name: string;
   children?: TreeNodeLike[];
 }
 
 function _findNodeName(tree: TreeNodeLike[], targetId: string): string | null {
   for (const node of tree) {
-    if (node.nodeId === targetId) return node.name;
+    if (node.nodeId === targetId) return nodeLabel(node);
     if (node.children) {
       const found = _findNodeName(node.children, targetId);
       if (found) return found;
