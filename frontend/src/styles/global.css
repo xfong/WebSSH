@@ -99,6 +99,32 @@ input:focus, select:focus {
   outline-offset: 1px;
 }
 
+/* ── Page header (session page) ── */
+.app-header { gap: 0.75rem; }
+.app-header-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-header-right {
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 0.5rem; flex-shrink: 0; flex-wrap: wrap;
+}
+
+/* The WebSSH version: small and muted */
+.app-version {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+/* Phones: theme buttons show only their icons, and the version gets its own
+   line above the buttons, so the header fits the screen */
+@media (max-width: 600px) {
+  .theme-label { display: none; }
+  .app-header-right {
+    display: grid; grid-template-columns: auto auto;
+    column-gap: 0.5rem; row-gap: 0.2rem; justify-items: end;
+  }
+  .app-header-right .app-version { grid-column: 1 / -1; }
+}
+
 /* ── On-screen keyboard ── */
 .webssh-keyboard .hg-button[data-skbtn="{space}"] { flex-grow: 5; }
 .mouse-buttons { display: flex; }

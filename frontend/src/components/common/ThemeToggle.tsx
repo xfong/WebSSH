@@ -8,23 +8,26 @@ interface ThemeToggleProps {
 export default function ThemeToggle({ compact }: ThemeToggleProps) {
   const { theme, setTheme } = useAuth();
 
-  const options: { value: Theme; label: string }[] = [
-    { value: 'light', label: compact ? '☀' : '☀ Light' },
-    { value: 'dark', label: compact ? '🌙' : '🌙 Dark' },
-    { value: 'system', label: compact ? '⚙' : '⚙ System' },
+  const options: { value: Theme; icon: string; label: string }[] = [
+    { value: 'light', icon: '☀', label: 'Light' },
+    { value: 'dark', icon: '🌙', label: 'Dark' },
+    { value: 'system', icon: '⚙', label: 'System' },
   ];
 
   return (
     <div style={styles.container}>
-      {options.map(({ value, label }) => (
+      {options.map(({ value, icon, label }) => (
         <button
           key={value}
           className={theme === value ? '' : 'ghost'}
           style={{ padding: '0.3rem 0.6rem', fontSize: compact ? '1rem' : '0.85rem' }}
           onClick={() => setTheme(value)}
-          title={value.charAt(0).toUpperCase() + value.slice(1)}
+          title={label}
+          aria-label={label}
         >
-          {label}
+          {icon}
+          {/* The word is hidden on phones (see .theme-label in global.css). */}
+          {!compact && <span className="theme-label"> {label}</span>}
         </button>
       ))}
     </div>

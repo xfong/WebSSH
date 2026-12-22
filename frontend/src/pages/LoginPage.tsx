@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import Version from '../components/common/Version';
 
 export default function LoginPage() {
   const { login, token } = useAuth();
@@ -77,12 +78,14 @@ export default function LoginPage() {
             {loading ? 'Signing in…' : 'Sign In'}
           </button>
         </form>
+        <p style={styles.version}><Version prefix="Version " /></p>
       </div>
     </div>
   );
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  version: { margin: '1rem 0 0', textAlign: 'center' },
   page: {
     minHeight: '100vh',
     display: 'flex',

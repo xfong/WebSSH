@@ -3,10 +3,8 @@ import { io, Socket } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
 import TreeView from '../components/tree/TreeView';
 import ThemeToggle from '../components/common/ThemeToggle';
+import Version from '../components/common/Version';
 import AdminNotification from '../components/common/AdminNotification';
-
-/** Built in by scripts/setup.sh; "dev" when run with the Vite dev server. */
-const WEBSSH_VERSION = import.meta.env.VITE_WEBSSH_VERSION || 'dev';
 
 export interface TreeNode {
   nodeId: string;
@@ -115,14 +113,12 @@ export default function SessionTreePage() {
 
   return (
     <div style={styles.page}>
-      <header style={styles.header}>
-        <span>
-          <span style={styles.hostname}>{hostname || 'WebSSH'}</span>
-          <span style={styles.version} title="WebSSH version">{WEBSSH_VERSION}</span>
-        </span>
-        <div style={styles.headerRight}>
+      <header style={styles.header} className="app-header">
+        <span style={styles.hostname} className="app-header-host">{hostname || 'WebSSH'}</span>
+        <div className="app-header-right">
+          <Version />
           <ThemeToggle />
-          <button className="ghost" onClick={logout} style={{ marginLeft: '0.5rem' }}>Sign Out</button>
+          <button className="ghost" onClick={logout}>Sign Out</button>
         </div>
       </header>
 
@@ -181,8 +177,6 @@ const styles: Record<string, React.CSSProperties> = {
     position: 'sticky', top: 0, zIndex: 10,
   },
   hostname: { fontWeight: 700, fontSize: '1.05rem' },
-  version: { marginLeft: '0.6rem', fontSize: '0.8rem', color: 'var(--color-text-muted)' },
-  headerRight: { display: 'flex', alignItems: 'center' },
   main: { flex: 1, padding: '1rem 1.25rem', maxWidth: '900px', width: '100%', margin: '0 auto' },
   overlay: {
     position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
