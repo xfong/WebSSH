@@ -225,6 +225,29 @@ if { [ "$HTTPS_PORT" -ge "$XPRA_PORT_START" ] && [ "$HTTPS_PORT" -le "$XPRA_PORT
   exit 1
 fi
 
+# Check that nothing else listens on the ports, before the long build. Ports
+# held by WebSSH's own nginx container (on a re-run) are fine.
+if command -v ss &>/dev/null; then
+  OWN_PORTS=$(docker port webssh_nginx 2>/dev/null || true)
+  PORTS_IN_USE=false
+  for name in HTTPS_PORT HTTP_PORT; do
+    port="${!name}"
+    if grep -qE ":${port}\$" <<<"$OWN_PORTS"; then
+      continue
+    fi
+    holders=$(ss -Hltnp "sport = :${port}" 2>/dev/null || true)
+    if [ -n "$holders" ]; then
+      procs=$(grep -oE 'users:\(\("[^"]+",pid=[0-9]+' <<<"$holders" | sed -E 's/users:\(\("([^"]+)",pid=([0-9]+)/\1 (pid \2)/' | sort -u | paste -sd, - || true)
+      echo "ERROR: port ${port} (${name}) is already in use${procs:+ by ${procs}}."
+      PORTS_IN_USE=true
+    fi
+  done
+  if [ "$PORTS_IN_USE" = true ]; then
+    echo "       Stop that service, or choose free ports with HTTPS_PORT and HTTP_PORT in webssh.conf."
+    exit 1
+  fi
+fi
+
 echo ""
 
 # ── 4. Admin password: reuse existing hash or generate a new one ──────────────
