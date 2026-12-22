@@ -11,7 +11,7 @@
 set -euo pipefail
 
 # Under set -e a failing command stops the script without a word. Say where.
-trap 'echo ""; echo "ERROR: setup.sh stopped at line $LINENO: $BASH_COMMAND (exit status $?)" >&2' ERR
+trap 'status=$?; echo "" >&2; echo "ERROR: setup.sh stopped at line $LINENO (exit status $status): $BASH_COMMAND" >&2' ERR
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONF_FILE="$REPO_ROOT/webssh.conf"
