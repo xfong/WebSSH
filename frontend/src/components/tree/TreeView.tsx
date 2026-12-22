@@ -1,6 +1,15 @@
 import React, { useState, useRef } from 'react';
 import { TreeNode, UserTree } from '../../pages/SessionTreePage';
 
+/** Longest name the server accepts (in characters). */
+const NAME_MAX_LENGTH = 64;
+
+/** The text shown for a node: "3: xclock". */
+export function nodeLabel(node: { seq?: number; name: unknown }): string {
+  const name = String(node.name ?? '');
+  return node.seq ? `${node.seq}: ${name}` : name;
+}
+
 interface TreeViewProps {
   trees: UserTree[];
   hostname: string;
@@ -81,6 +90,8 @@ export default function TreeView({
 
           {/* Label / inline rename */}
           {isRenaming ? (
+            <>
+            {node.seq ? <span style={styles.seqPrefix}>{node.seq}:</span> : null}
             <input
               ref={renameInputRef}
               value={renameValue}
@@ -90,15 +101,18 @@ export default function TreeView({
                 if (e.key === 'Enter') commitRename(node.nodeId);
                 if (e.key === 'Escape') setRenaming(null);
               }}
+              maxLength={NAME_MAX_LENGTH}
+              aria-label="New name"
               style={styles.renameInput}
             />
+            </>
           ) : (
             <span
               style={styles.nodeLabel}
               onClick={() => onOpen(node.nodeId, node.type)}
               title="Click to open"
             >
-              {node.name}
+              {nodeLabel(node)}
             </span>
           )}
 
@@ -214,6 +228,9 @@ const styles: Record<string, React.CSSProperties> = {
     flex: 1, padding: '0.15rem 0.3rem', fontSize: '0.95rem',
     border: '1px solid var(--color-primary)', borderRadius: '4px',
     background: 'var(--color-bg)', color: 'var(--color-text)',
+  },
+  seqPrefix: {
+    marginRight: '0.3rem', color: 'var(--color-text-muted)', fontSize: '0.95rem',
   },
   menuBtn: {
     background: 'transparent', color: 'var(--color-text-muted)',
