@@ -20,8 +20,10 @@ SSL_DIR="$REPO_ROOT/docker/nginx/ssl"
 ENV_FILE="$REPO_ROOT/.env"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-# The release version comes from VERSION (see scripts/release.sh). A build of
-# any other commit, e.g. a test branch, is marked with that commit, and a build
+# The release version comes from VERSION (see scripts/release.sh). A release
+# build is one whose commit is the tip of the release branch named after the
+# version (or carries a tag of that name). A build of any other commit, e.g. a
+# test branch, is marked with that commit, and a build
 # with uncommitted changes to tracked files with ".modified", so neither can be
 # mistaken for the release.
 WEBSSH_VERSION=$(tr -d '[:space:]' < "$REPO_ROOT/VERSION" 2>/dev/null || true)
@@ -30,7 +32,9 @@ if command -v git &>/dev/null; then
   # safe.directory: setup.sh runs as root on a checkout another user may own.
   GIT=(git -c "safe.directory=$REPO_ROOT" -C "$REPO_ROOT")
   if HEAD_COMMIT=$("${GIT[@]}" rev-parse --short=7 HEAD 2>/dev/null); then
-    if ! "${GIT[@]}" tag --points-at HEAD 2>/dev/null | grep -qxF "$WEBSSH_VERSION"; then
+    # Branches (local or fetched from GitHub) and tags at this commit, by name.
+    if ! "${GIT[@]}" for-each-ref --points-at HEAD --format='%(refname:lstrip=-1)' \
+         refs/heads refs/remotes refs/tags 2>/dev/null | grep -qxF "$WEBSSH_VERSION"; then
       WEBSSH_VERSION="${WEBSSH_VERSION}+${HEAD_COMMIT}"
     fi
     # Lock files are left out: npm may rewrite them during the build.

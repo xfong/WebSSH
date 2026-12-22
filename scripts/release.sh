@@ -6,12 +6,14 @@
 # on 22 December 2026. The date is today's in the time zone of this machine,
 # or in $TZ if set (e.g. TZ=Asia/Singapore bash scripts/release.sh).
 #
-# The script writes the new version to VERSION, commits it and tags the commit
-# with it. It does not push; it prints the command to do so.
+# The script writes the new version to VERSION, commits it, and creates a
+# branch named after the version at that commit: the release branch, which is
+# how setup.sh recognises a release build. It does not push; it prints the
+# command to do so.
 #
 # Usage: bash scripts/release.sh [--build N] [--dry-run]
 #   --build N   use release number N for today instead of the next free one
-#               (refused if that version is already tagged)
+#               (refused if that version already exists)
 #   --dry-run   show the new version without changing anything
 set -euo pipefail
 
@@ -46,10 +48,25 @@ fi
 TODAY=$(date +%Y.%m.%d)
 CURRENT=$(tr -d '[:space:]' < VERSION 2>/dev/null || true)
 
-# Highest release number already used today, from VERSION and from tags (a tag
-# may exist without VERSION matching, e.g. a release made on another branch).
+# Release names already used: local and remote-tracking branches, tags (from
+# before release branches), and the branches on GitHub if it can be reached.
+used_versions() {
+  git for-each-ref --format='%(refname:lstrip=-1)' \
+    "refs/heads/${TODAY}b*" "refs/remotes/*/${TODAY}b*" "refs/tags/${TODAY}b*"
+  if git remote get-url origin &>/dev/null; then
+    local remote
+    if remote=$(git ls-remote --heads --tags origin "${TODAY}b*" 2>/dev/null); then
+      sed 's#.*/##; s#\^{}$##' <<<"$remote"
+    else
+      echo "WARNING: could not reach origin; releases that exist only there were not counted." >&2
+    fi
+  fi
+}
+USED=$(used_versions | sort -u)
+
+# Highest release number used today, from VERSION and the names above.
 LAST=0
-for v in "$CURRENT" $(git tag --list "${TODAY}b*"); do
+for v in "$CURRENT" $USED; do
   if [[ "$v" =~ ^${TODAY//./\\.}b([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > LAST )); then
     LAST=$((10#${BASH_REMATCH[1]}))
   fi
@@ -62,8 +79,8 @@ if [ -n "$BUILD" ]; then
   fi
 fi
 
-if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
-  echo "ERROR: tag $NEXT already exists." >&2
+if grep -qxF "$NEXT" <<<"$USED"; then
+  echo "ERROR: release $NEXT already exists (as a branch or tag)." >&2
   exit 1
 fi
 
@@ -77,9 +94,9 @@ fi
 echo "$NEXT" > VERSION
 git add VERSION
 git commit -q -m "Release $NEXT"
-git tag -a "$NEXT" -m "WebSSH $NEXT"
+git branch "$NEXT"
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 echo ""
-echo "Committed and tagged $NEXT on $BRANCH. To publish it:"
-echo "  git push origin $BRANCH $NEXT"
+echo "Committed $NEXT on $BRANCH and created release branch $NEXT. To publish both:"
+echo "  git push origin $BRANCH refs/heads/$NEXT"
