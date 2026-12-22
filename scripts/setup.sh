@@ -19,8 +19,32 @@ CONF_EXAMPLE="$REPO_ROOT/webssh.conf.example"
 SSL_DIR="$REPO_ROOT/docker/nginx/ssl"
 ENV_FILE="$REPO_ROOT/.env"
 
+# ── Version ───────────────────────────────────────────────────────────────────
+# The release version comes from VERSION (see scripts/release.sh). A build of
+# any other commit, e.g. a test branch, is marked with that commit, and a build
+# with uncommitted changes to tracked files with ".modified", so neither can be
+# mistaken for the release.
+WEBSSH_VERSION=$(tr -d '[:space:]' < "$REPO_ROOT/VERSION" 2>/dev/null || true)
+WEBSSH_VERSION="${WEBSSH_VERSION:-unknown}"
+if command -v git &>/dev/null; then
+  # safe.directory: setup.sh runs as root on a checkout another user may own.
+  GIT=(git -c "safe.directory=$REPO_ROOT" -C "$REPO_ROOT")
+  if HEAD_COMMIT=$("${GIT[@]}" rev-parse --short=7 HEAD 2>/dev/null); then
+    if ! "${GIT[@]}" tag --points-at HEAD 2>/dev/null | grep -qxF "$WEBSSH_VERSION"; then
+      WEBSSH_VERSION="${WEBSSH_VERSION}+${HEAD_COMMIT}"
+    fi
+    # Lock files are left out: npm may rewrite them during the build.
+    if [ -n "$("${GIT[@]}" status --porcelain --untracked-files=no -- . \
+              ':(exclude)*package-lock.json' 2>/dev/null)" ]; then
+      WEBSSH_VERSION="${WEBSSH_VERSION}.modified"
+    fi
+  fi
+fi
+export WEBSSH_VERSION
+
 echo "========================================"
 echo "  WebSSH Setup"
+echo "  Version $WEBSSH_VERSION"
 echo "========================================"
 echo ""
 
@@ -548,6 +572,7 @@ lines = [
     "# NOTE: ADMIN_PASSWORD_HASH and JWT_SECRET are stored in docker/secrets/",
     "# and mounted into the container at /run/secrets/ to avoid Docker Compose",
     "# dollar-sign interpolation issues. Do not add them back here.",
+    "WEBSSH_VERSION=" + os.environ["WEBSSH_VERSION"],
     "SERVER_HOSTNAME=" + os.environ["SERVER_HOSTNAME"],
     "ADMIN_USERNAME=" + os.environ["ADMIN_USERNAME"],
     "SSH_HOST_KEY_FINGERPRINTS=" + os.environ.get("SSH_HOST_KEY_FINGERPRINTS", ""),
@@ -719,8 +744,8 @@ echo ""
 echo "Building frontend..."
 cd "$REPO_ROOT/frontend"
 npm install --silent
-npm run build
-echo "  Frontend built. Output in frontend/dist/"
+VITE_WEBSSH_VERSION="$WEBSSH_VERSION" npm run build
+echo "  Frontend built (version $WEBSSH_VERSION). Output in frontend/dist/"
 
 # ── 12. Build and start Docker containers ─────────────────────────────────────
 echo ""
@@ -784,7 +809,7 @@ docker compose restart nginx
 
 echo ""
 echo "========================================"
-echo "  WebSSH is now running!"
+echo "  WebSSH $WEBSSH_VERSION is now running!"
 echo "  Open https://${SERVER_HOSTNAME} in your browser."
 echo "  (Accept the self-signed certificate warning on first visit.)"
 echo "========================================"

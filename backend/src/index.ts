@@ -96,6 +96,6 @@ restoreXpraSessions()
   .catch((err) => console.error(`[SSH] Failed to remove dead terminals: ${(err as Error).message}`))
   .finally(() => {
     httpServer.listen(PORT, () => {
-      console.log(`WebSSH backend listening on port ${PORT}`);
+      console.log(`WebSSH backend ${process.env.WEBSSH_VERSION || '(version unknown)'} listening on port ${PORT}`);
     });
   });
