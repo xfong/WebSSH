@@ -9,13 +9,30 @@
 # The script writes the new version to VERSION, commits it and tags the commit
 # with it. It does not push; it prints the command to do so.
 #
-# Usage: bash scripts/release.sh [--dry-run]
+# Usage: bash scripts/release.sh [--build N] [--dry-run]
+#   --build N   use release number N for today instead of the next free one
+#               (refused if that version is already tagged)
+#   --dry-run   show the new version without changing anything
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 DRY_RUN=false
-[ "${1:-}" = "--dry-run" ] && DRY_RUN=true
+BUILD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=true ;;
+    --build)
+      BUILD="${2:-}"
+      if ! [[ "$BUILD" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: --build needs a whole number from 1 up." >&2
+        exit 1
+      fi
+      shift ;;
+    *) echo "Usage: bash scripts/release.sh [--build N] [--dry-run]" >&2; exit 1 ;;
+  esac
+  shift
+done
 
 if ! git rev-parse --git-dir &>/dev/null; then
   echo "ERROR: $REPO_ROOT is not a git checkout." >&2
@@ -38,6 +55,12 @@ for v in "$CURRENT" $(git tag --list "${TODAY}b*"); do
   fi
 done
 NEXT="${TODAY}b$((LAST + 1))"
+if [ -n "$BUILD" ]; then
+  NEXT="${TODAY}b${BUILD}"
+  if (( BUILD <= LAST )); then
+    echo "WARNING: release number $BUILD is not above the last one used today ($LAST)." >&2
+  fi
+fi
 
 if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
   echo "ERROR: tag $NEXT already exists." >&2

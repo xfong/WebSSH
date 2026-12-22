@@ -173,7 +173,7 @@ bash scripts/release.sh            # writes VERSION, commits and tags it
 git push origin main 2026.12.22b2  # the script prints this command
 ```
 
-The release date is today's date in this machine's time zone, or in `TZ` if it is set. `bash scripts/release.sh --dry-run` shows the next version without changing anything.
+The release date is today's date in this machine's time zone, or in `TZ` if it is set. `bash scripts/release.sh --dry-run` shows the next version without changing anything. `--build N` sets the release number yourself, e.g. `--build 2` for `yyyy.mm.ddb2`; a version that is already tagged is refused.
 
 ## Admin Account
 
