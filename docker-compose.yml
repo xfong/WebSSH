@@ -43,14 +43,13 @@ services:
     # Add the 'webssh' group so the container process can connect to the PAM
     # helper Unix socket (/run/webssh/pam.sock), which is owned root:webssh 0660.
     # The GID is substituted by setup.sh when it creates the group.
-    # If group_add is not set, the container falls back to direct LDAP.
+    # Without it, no user can log in (only the admin account).
     group_add:
       - "${WEBSSH_GID:-}"
     volumes:
-      - ./docker/nginx/ssl/ldap-ca.crt:/app/certs/ldap-ca.crt:ro
       # PAM helper Unix socket (host-side service → container)
       # The socket is created by webssh-pam-helper.service on the host.
-      # If the socket does not exist, the backend falls back to direct LDAP.
+      # If the socket does not exist, users cannot log in (only the admin).
       # Mount the directory, not the socket: Docker creates a directory in
       # place of a missing socket, which stops the helper from starting, and a
       # mounted socket goes stale whenever the helper restarts.

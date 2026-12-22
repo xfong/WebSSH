@@ -1,7 +1,6 @@
 import { Express, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { authenticateViaPam } from './pam';
-import { authenticateUser as authenticateViaLdap } from './ldap';
 import { authenticateAdmin } from './admin';
 import { beginLoginAttempt, clientAddress, formatWait } from './rateLimit';
 import { closeXpraStreams } from '../xpra/proxy';
@@ -9,20 +8,6 @@ import { signLoginToken, verifyLoginToken, revokeToken } from '../utils/tokens';
 
 /** Socket.IO namespaces whose sockets are closed when their token is revoked. */
 const AUTHENTICATED_NAMESPACES = ['/ws/control', '/ws/terminal'];
-
-/**
- * Returns true if at least one LDAP server is configured.
- * Evaluated lazily so that changes to the environment variable are picked up
- * without restarting the process (though in practice the container must be
- * restarted to pick up .env changes).
- */
-function ldapConfigured(): boolean {
-  return (process.env.LDAP_HOST || '')
-    .split(',')
-    .map(h => h.trim().replace(/^ldaps?:\/\//i, ''))
-    .filter(h => h.length > 0)
-    .length > 0;
-}
 
 type CredentialCheck =
   | { result: 'ok'; role: 'user' | 'admin' }
@@ -33,16 +18,15 @@ type CredentialCheck =
  * Checks a username and password.
  *
  * Authentication order:
- *   1. Admin check (local bcrypt hash — always checked first, no PAM/LDAP)
+ *   1. Admin check (local bcrypt hash — always checked first, no PAM)
  *   2. PAM helper (host PAM stack via Unix socket → SSSD → LDAP/local accounts)
- *   3. Direct LDAP fallback — ONLY if PAM is unavailable AND LDAP_HOST is set.
  *
  * Returns 'unavailable' if nothing was able to check the password.
  */
 async function checkCredentials(username: string, password: string): Promise<CredentialCheck> {
-  // ── Step 1: Admin check (local account, independent of PAM/LDAP) ──────────
+  // ── Step 1: Admin check (local account, independent of PAM) ──────────
   // If the username matches the configured admin username, the result of the
-  // local bcrypt check is FINAL — do not fall through to PAM or LDAP.
+  // local bcrypt check is FINAL — do not fall through to PAM.
   const ADMIN_USERNAME = process.env.ADMIN_USERNAME!;
   if (username === ADMIN_USERNAME) {
     const isAdmin = await authenticateAdmin(username, password);
@@ -63,7 +47,6 @@ async function checkCredentials(username: string, password: string): Promise<Cre
 
   if (!pamResult.unavailable) {
     // PAM helper is running but returned a definitive auth failure.
-    // Do not fall through to LDAP — the credentials are wrong.
     // Log anything other than a plain rejection (locked account, PAM
     // misconfiguration, ...), which the user cannot tell from the response.
     if (pamResult.error && pamResult.error !== 'Authentication failed') {
@@ -73,46 +56,19 @@ async function checkCredentials(username: string, password: string): Promise<Cre
   }
 
   // PAM helper is unavailable (not running, socket missing, timeout, etc.).
-  // Fall back to direct LDAP only if LDAP servers are configured.
-  if (!ldapConfigured()) {
-    // No LDAP fallback available — surface a clear error rather than silently
-    // returning 401 (which would imply wrong credentials rather than a config issue).
-    console.error(
-      `PAM helper unavailable (${pamResult.error}) and LDAP_HOST is not configured. ` +
-      `Cannot authenticate user "${username}". ` +
-      `Ensure the webssh-pam-helper service is running on the host: ` +
-      `systemctl status webssh-pam-helper`,
-    );
-    return {
-      result: 'unavailable',
-      timedOut: pamResult.timedOut,
-      error:
-        'Authentication service unavailable. ' +
-        'The PAM helper is not running and no LDAP fallback is configured. ' +
-        'Please contact the system administrator.',
-    };
-  }
-
-  // ── Step 3: Direct LDAP fallback ──────────────────────────────────────────
-  console.warn(
-    `PAM helper unavailable (${pamResult.error}). Falling back to direct LDAP for user "${username}".`,
+  // Nothing checked the password, so do not say that it is wrong.
+  console.error(
+    `PAM helper unavailable (${pamResult.error}). Cannot authenticate user "${username}". ` +
+    `Ensure the webssh-pam-helper service is running on the host: ` +
+    `systemctl status webssh-pam-helper`,
   );
-  const ldapResult = await authenticateViaLdap(username, password);
-  if (ldapResult === 'ok') {
-    return { result: 'ok', role: 'user' };
-  }
-  if (ldapResult === 'unreachable') {
-    // Nothing checked the password, so do not say that it is wrong.
-    return {
-      result: 'unavailable',
-      timedOut: pamResult.timedOut,
-      error:
-        'Authentication service unavailable. Your password could not be checked. ' +
-        'Please contact the system administrator.',
-    };
-  }
-
-  return { result: 'denied' };
+  return {
+    result: 'unavailable',
+    timedOut: pamResult.timedOut,
+    error:
+      'Authentication service unavailable. Your password could not be checked. ' +
+      'Please contact the system administrator.',
+  };
 }
 
 export function registerAuthRoutes(app: Express, io: SocketIOServer): void {

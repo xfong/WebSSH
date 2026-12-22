@@ -75,26 +75,6 @@ else
   echo "  Server hostname:        $SERVER_HOSTNAME"
 fi
 
-if [ -z "${LDAP_HOST:-}" ]; then
-  read -rp "LDAP server host (e.g. ldap.example.com): " LDAP_HOST
-fi
-
-if [ -z "${LDAP_BASE_DN:-}" ]; then
-  read -rp "LDAP base DN (e.g. dc=example,dc=com): " LDAP_BASE_DN
-fi
-
-if [ -z "${LDAP_USER_DN_TEMPLATE:-}" ]; then
-  read -rp "LDAP user DN template [{username} as placeholder, default uid={username},ou=people,${LDAP_BASE_DN}]: " LDAP_USER_DN_TEMPLATE
-  LDAP_USER_DN_TEMPLATE="${LDAP_USER_DN_TEMPLATE:-uid={username},ou=people,${LDAP_BASE_DN}}"
-fi
-
-if [ -z "${LDAP_CA_CERT_PATH:-}" ]; then
-  read -rp "Path to LDAP CA certificate file (leave blank to skip): " LDAP_CA_SRC
-else
-  LDAP_CA_SRC="$LDAP_CA_CERT_PATH"
-  echo "  LDAP CA cert:           $LDAP_CA_SRC"
-fi
-
 if [ -z "${SSH_HOST:-}" ]; then
   read -rp "SSH host [host.docker.internal]: " SSH_HOST
   SSH_HOST="${SSH_HOST:-host.docker.internal}"
@@ -347,14 +327,8 @@ fi
 # the nginx container's remapped UID cannot read a 600 root-owned key file.
 chmod 644 "$SSL_DIR/server.key"
 
-# ── 7. Copy LDAP CA certificate if provided ───────────────────────────────────
-if [ -n "${LDAP_CA_SRC:-}" ] && [ -f "$LDAP_CA_SRC" ]; then
-  cp "$LDAP_CA_SRC" "$SSL_DIR/ldap-ca.crt"
-  echo "  LDAP CA certificate copied to $SSL_DIR/ldap-ca.crt"
-else
-  touch "$SSL_DIR/ldap-ca.crt"
-  echo "  WARNING: No LDAP CA certificate provided. LDAPS may fail certificate validation."
-fi
+# Remove the certificate file of the LDAP login, which WebSSH no longer uses.
+rm -f "$SSL_DIR/ldap-ca.crt"
 
 # ── 8. Write secrets files and .env ──────────────────────────────────────────
 # ADMIN_PASSWORD_HASH and JWT_SECRET are written as plain files under
@@ -445,8 +419,7 @@ echo "  Secrets written to docker/secrets/ (admin_hash, jwt_secret)."
 # Write .env for all other configuration (no sensitive values).
 # All variables must be exported so that Python's os.environ can access them.
 export SERVER_HOSTNAME ADMIN_USERNAME
-export LDAP_HOST LDAP_BASE_DN LDAP_USER_DN_TEMPLATE SSH_HOST SSH_PORT ENV_FILE
-export LDAP_ALLOW_PLAINTEXT="${LDAP_ALLOW_PLAINTEXT:-}"
+export SSH_HOST SSH_PORT ENV_FILE
 
 # Pin the SSH host key. If not configured and SSH_HOST is this machine, read
 # the fingerprints of this host's own keys. Otherwise leave it empty and the
@@ -492,11 +465,6 @@ lines = [
     "# dollar-sign interpolation issues. Do not add them back here.",
     "SERVER_HOSTNAME=" + os.environ["SERVER_HOSTNAME"],
     "ADMIN_USERNAME=" + os.environ["ADMIN_USERNAME"],
-    "LDAP_HOST=" + os.environ["LDAP_HOST"],
-    "LDAP_BASE_DN=" + os.environ["LDAP_BASE_DN"],
-    "LDAP_USER_DN_TEMPLATE=" + os.environ["LDAP_USER_DN_TEMPLATE"],
-    "LDAP_CA_CERT_PATH=/app/certs/ldap-ca.crt",
-    "LDAP_ALLOW_PLAINTEXT=" + os.environ.get("LDAP_ALLOW_PLAINTEXT", ""),
     "SSH_HOST_KEY_FINGERPRINTS=" + os.environ.get("SSH_HOST_KEY_FINGERPRINTS", ""),
     "ALLOWED_ORIGINS=" + os.environ.get("ALLOWED_ORIGINS", ""),
     "SSH_HOST=" + os.environ["SSH_HOST"],

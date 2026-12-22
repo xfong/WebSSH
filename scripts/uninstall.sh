@@ -58,7 +58,7 @@ ITEM_LABEL[6]="PAM helper service"
 ITEM_DESC[6]="Stop and disable webssh-pam-helper.service, remove /opt/webssh-pam-helper/ and /run/webssh/"
 
 ITEM_LABEL[7]="TLS certificates"
-ITEM_DESC[7]="Remove docker/nginx/ssl/ (server.crt, server.key, ldap-ca.crt)"
+ITEM_DESC[7]="Remove docker/nginx/ssl/ (server.crt, server.key)"
 
 ITEM_LABEL[8]="Configuration file (.env)"
 ITEM_DESC[8]="Remove the generated .env file (contains JWT secret and admin password hash)"

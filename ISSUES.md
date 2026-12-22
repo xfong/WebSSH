@@ -186,6 +186,8 @@ Additionally, even with `LDAP_HOST` empty the code still called `authenticateVia
 
 This makes the PAM-only configuration work correctly and gives operators a clear, actionable error message.
 
+**Update:** The direct-LDAP fallback, `ldap.ts` and the ldapjs library were later removed entirely. Login now uses PAM only; when the helper is unavailable the backend always returns 503.
+
 ### Issue 30 — Bind-Mounted Secret Files Are Unreadable with Docker `userns-remap` ✅ RESOLVED
 **Area:** Infrastructure / `scripts/setup.sh`
 

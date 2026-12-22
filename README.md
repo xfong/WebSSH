@@ -1,12 +1,12 @@
 # WebSSH
 
-A browser-based SSH terminal and X11 GUI application platform for cluster access. Users authenticate via LDAP, access persistent SSH terminal sessions, and run X11 GUI applications — all from any browser, including mobile and tablet devices.
+A browser-based SSH terminal and X11 GUI application platform for cluster access. Users log in with their account on the host (through its PAM stack, so local and SSSD/LDAP accounts both work), access persistent SSH terminal sessions, and run X11 GUI applications — all from any browser, including mobile and tablet devices.
 
 ---
 
 ## Features
 
-- **LDAP authentication** over LDAPS or STARTTLS (unencrypted LDAP only if `LDAP_ALLOW_PLAINTEXT=true`)
+- **Host account login** through PAM, via a small helper service on the host (`webssh-pam-helper`)
 - **Persistent SSH sessions** that survive browser close
 - **X11 GUI streaming** via Xpra HTML5 client, each app in its own browser tab
 - **Session hierarchy tree** (Windows Explorer-style) with real-time updates
@@ -24,7 +24,7 @@ A browser-based SSH terminal and X11 GUI application platform for cluster access
 WebSSH/
 ├── backend/          # Node.js/TypeScript backend (Express + Socket.IO)
 │   ├── src/
-│   │   ├── auth/     # LDAP and local admin authentication
+│   │   ├── auth/     # PAM (host accounts) and local admin authentication
 │   │   ├── session/  # Redis-backed session store and hierarchy
 │   │   ├── ssh/      # SSH PTY manager (ssh2)
 │   │   ├── xpra/     # Xpra session manager
@@ -94,7 +94,7 @@ git clone https://github.com/xfong/WebSSH.git
 cd WebSSH
 
 # 4. Fill in your site-specific configuration
-#    (All values have sensible defaults; only LDAP_HOST and LDAP_BASE_DN are required)
+#    (All values have sensible defaults; setup.sh asks for anything it needs)
 cp webssh.conf.example webssh.conf
 # Edit webssh.conf with your preferred editor:
 nano webssh.conf
@@ -136,14 +136,14 @@ To change a configuration value after initial setup, update `webssh.conf` and re
 
 ## Admin Account
 
-The administrator account is a local account (not LDAP). Its username and bcrypt-hashed password are set during `setup.sh`. The admin logs in via the same login page as regular users and is routed to the session management view automatically.
+The administrator account is a local account (not a host account). Its username and bcrypt-hashed password are set during `setup.sh`. The admin logs in via the same login page as regular users and is routed to the session management view automatically.
 
 ---
 
 ## Security Notes
 
 - The self-signed TLS certificate is valid for 10 years. Replace it with a certificate from your internal CA if available.
-- The LDAP CA certificate must be placed at the path specified in `.env` (`LDAP_CA_CERT_PATH`) and mounted into the backend container.
+- User passwords are checked only by the host's PAM stack, through `webssh-pam-helper`. If the helper is not running, users cannot log in (the admin account still can) and the login page says the service is unavailable.
 - The `.env` file contains sensitive secrets. Ensure it is not committed to version control (it is listed in `.gitignore`).
 - When a user opens a new terminal, their password is used once to start their Xpra server and open the SSH session, then discarded. It is never written to Redis, logs, or disk, and is not kept in memory afterwards; later Xpra commands reuse the user's open SSH connection.
 - GUI sessions are isolated between users. Each user's Xpra server listens only on a Unix socket in their home directory (`~/.xpra/webssh-*.sock`, mode `0600`), with no TCP port and no abstract socket, so other accounts on the SSH host cannot connect to it. The backend reaches it through that user's own SSH connection, which needs `AllowStreamLocalForwarding` to be enabled in `sshd_config` (the OpenSSH default). Root on the SSH host can still access any session.

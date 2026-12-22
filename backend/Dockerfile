@@ -35,10 +35,6 @@ RUN npm ci --omit=dev
 # Copy compiled output from builder stage
 COPY --from=builder /app/dist ./dist/
 
-# Create certs directory; the LDAP CA cert is mounted here at runtime via
-# docker-compose volume (docker/nginx/ssl/ldap-ca.crt → /app/certs/ldap-ca.crt)
-RUN mkdir -p /app/certs
-
 # Install PM2 globally for process management
 RUN npm install -g pm2
 

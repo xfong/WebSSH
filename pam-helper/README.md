@@ -22,7 +22,7 @@ Browser → Nginx → WebSSH backend (container)
 1. The backend sends a JSON request over the Unix socket: `{"username":"...","password":"..."}`
 2. The helper calls `pam_authenticate()` using the `authenticate-pam` Node.js module.
 3. The helper responds with `{"ok":true}` or `{"ok":false,"error":"..."}`.
-4. If the helper is unreachable, the backend falls back to direct LDAP authentication.
+4. If the helper is unreachable, users cannot log in (the admin account still can), and the login page says the authentication service is unavailable.
 
 ## Installation
 
