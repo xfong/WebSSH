@@ -37,6 +37,26 @@ SERVER_HOSTNAME=
 #   Default: login
 PAM_SERVICE=login
 
+# ── Docker network ───────────────────────────────────────────────────────────
+
+# DOCKER_SUBNET
+#   IPv4 address range (CIDR) for WebSSH's internal Docker network, which links
+#   the nginx, app and Redis containers. Leave blank to let Docker choose.
+#
+#   Set it when Docker's choice clashes with a network the host must reach,
+#   for example the WAN side of a NAT: traffic to the clashing addresses would
+#   otherwise go into the Docker network instead of out of the host.
+#   Pick a range that no network at your site uses; /24 is plenty.
+#
+#   setup.sh refuses a range that overlaps any network this host has a route
+#   or address on. It cannot see networks reached only through the default
+#   gateway, so check those yourself.
+#
+#   Changing it stops and restarts the containers (open terminals are lost).
+#   Docker's own default bridge, docker0, is set separately; see the README.
+#   Example: 10.213.0.0/24
+DOCKER_SUBNET=
+
 # ── SSH ───────────────────────────────────────────────────────────────────────
 
 # SSH_HOST

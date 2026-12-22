@@ -85,6 +85,7 @@ volumes:
 
 networks:
   webssh_net:
-    # Docker picks a free address range. Nothing depends on a particular one,
-    # and a fixed range failed on hosts where another network already used it.
+    # Docker picks a free address range unless DOCKER_SUBNET is set in
+    # webssh.conf, in which case setup.sh writes it to
+    # docker-compose.override.yml. Nothing depends on a particular range.
     driver: bridge

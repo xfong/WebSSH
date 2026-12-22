@@ -133,6 +133,31 @@ To change a configuration value after initial setup, update `webssh.conf` and re
 
 ---
 
+### Docker network address ranges
+
+WebSSH's containers talk to each other over a private Docker network. By default Docker picks its address range, usually from 172.17.0.0–172.31.255.255 or 192.168.0.0/16. If that range is also used by a network the host needs to reach (for example the WAN side of a NAT), traffic to those addresses goes into Docker instead of out of the host.
+
+To fix the range, set `DOCKER_SUBNET` in `webssh.conf` and re-run `setup.sh`:
+
+```
+DOCKER_SUBNET=10.213.0.0/24
+```
+
+`setup.sh` refuses a range that overlaps a network the host has a route or address on, and recreates the Docker network if the range changes (this restarts the containers, so open terminals are lost). It cannot see networks reached only through the default gateway, so choose a range your site does not use.
+
+Docker's own default bridge, `docker0` (normally 172.17.0.0/16), is configured in Docker itself, not by WebSSH. `setup.sh` warns if it overlaps a host network. To move it, and the ranges Docker picks for other networks on this host, edit `/etc/docker/daemon.json` (this affects every container on the host):
+
+```json
+{
+  "bip": "10.212.0.1/24",
+  "default-address-pools": [
+    { "base": "10.212.128.0/17", "size": 24 }
+  ]
+}
+```
+
+Then run `sudo systemctl restart docker` and `bash scripts/setup.sh`.
+
 ## Admin Account
 
 The administrator account is a local account (not a host account). Its username and bcrypt-hashed password are set during `setup.sh`. The admin logs in via the same login page as regular users and is routed to the session management view automatically.
