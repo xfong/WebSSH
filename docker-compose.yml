@@ -86,10 +86,6 @@ volumes:
 
 networks:
   webssh_net:
+    # Docker picks a free address range. Nothing depends on a particular one,
+    # and a fixed range failed on hosts where another network already used it.
     driver: bridge
-    ipam:
-      config:
-        # If 172.18.0.0/16 conflicts with an existing network on your host,
-        # change the subnet and gateway here. Nothing else depends on them.
-        - subnet: "172.18.0.0/16"
-          gateway: "172.18.0.1"
