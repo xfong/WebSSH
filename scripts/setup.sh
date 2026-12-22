@@ -10,6 +10,9 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# Under set -e a failing command stops the script without a word. Say where.
+trap 'echo ""; echo "ERROR: setup.sh stopped at line $LINENO: $BASH_COMMAND (exit status $?)" >&2' ERR
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONF_FILE="$REPO_ROOT/webssh.conf"
 CONF_EXAMPLE="$REPO_ROOT/webssh.conf.example"
@@ -429,8 +432,13 @@ if [ -z "${SSH_HOST_KEY_FINGERPRINTS:-}" ] && [ "$SSH_HOST_IS_LOCAL" = true ]; t
   fps=""
   for pub in /etc/ssh/ssh_host_*_key.pub; do
     [ -f "$pub" ] || continue
-    fp=$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}')
-    [ -n "$fp" ] && fps="${fps:+$fps,}$fp"
+    # Skip keys ssh-keygen cannot read, e.g. DSA keys, which OpenSSH 9.8 and
+    # later reject. sshd cannot offer those to the backend either.
+    if ! fp=$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}') || [ -z "$fp" ]; then
+      echo "  Skipping $pub: ssh-keygen cannot read it."
+      continue
+    fi
+    fps="${fps:+$fps,}$fp"
   done
   SSH_HOST_KEY_FINGERPRINTS="$fps"
   if [ -n "$fps" ]; then
